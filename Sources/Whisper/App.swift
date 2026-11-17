@@ -261,7 +261,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.stop()
             }
             startupMeasurement?.mark("recorder-setup-begin")
-            recorder.startAsync(url: dir.appendingPathComponent("recording.wav"), durationLimit: jobConfig.recordingLimit) { [weak self] error in
+            recorder.startAsync(url: dir.appendingPathComponent("recording.wav"), durationLimit: jobConfig.recordingLimit,
+                                inputUID: jobConfig.inputDeviceUID) { [weak self] error in
                 guard let self, self.gate.owns(job) else { return }
                 if let error { self.cancel(message: error.localizedDescription); return }
                 guard self.gate.phase == .starting else { return }
@@ -483,6 +484,11 @@ struct WhisperMain {
         if CommandLine.arguments.contains("--self-test-capture") {
             do { try NativeRecorder.verifyCapture(); print("Capture regression test passed.") }
             catch { fputs("Capture test failed: \(error.localizedDescription)\n", stderr); exit(1) }
+            return
+        }
+        if CommandLine.arguments.contains("--self-test-microphone") {
+            do { try NativeRecorder.verifyMicrophone(); print("Microphone test passed.") }
+            catch { fputs("Microphone test failed: \(error.localizedDescription)\n", stderr); exit(1) }
             return
         }
         if CommandLine.arguments.contains("--self-test-inference") {

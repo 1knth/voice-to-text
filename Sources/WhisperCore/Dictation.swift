@@ -52,6 +52,8 @@ public struct Configuration: Codable {
     public var preserveClipboard = false
     public var terminalBestEffort = false
     public var showHUD = true
+    /// Core Audio device UID; empty follows the system default input.
+    public var inputDeviceUID = ""
     public var recordingLimit = 60.0
     public var transcriptionTimeout = 120.0
     public var keyCode: UInt16 = Shortcut.defaultKey
@@ -71,6 +73,7 @@ public struct Configuration: Codable {
         preserveClipboard = try value(.preserveClipboard, d.preserveClipboard)
         terminalBestEffort = try value(.terminalBestEffort, d.terminalBestEffort)
         showHUD = try value(.showHUD, d.showHUD)
+        inputDeviceUID = try value(.inputDeviceUID, d.inputDeviceUID)
         recordingLimit = try value(.recordingLimit, d.recordingLimit)
         transcriptionTimeout = try value(.transcriptionTimeout, d.transcriptionTimeout)
         keyCode = try value(.keyCode, d.keyCode)

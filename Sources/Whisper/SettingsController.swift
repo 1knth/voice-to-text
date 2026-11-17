@@ -76,6 +76,7 @@ private final class SettingsStore: ObservableObject {
     @Published var microphoneAllowed = false
     @Published var accessibilityAllowed = false
     @Published var shortcutReady = false
+    @Published var inputs: [AudioInput] = []
     var onSave: ((Configuration) -> String?)?
     var onPermission: (() -> Void)?
     var onEnableShortcut: (() -> Void)?
@@ -95,6 +96,7 @@ private final class SettingsStore: ObservableObject {
         microphoneAllowed = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         accessibilityAllowed = AXIsProcessTrusted()
     }
+    func refreshInputs() { inputs = AudioInput.all() }
     func choose(_ path: WritableKeyPath<Configuration, String>) {
         let panel = NSOpenPanel(); panel.canChooseDirectories = false; panel.allowsMultipleSelection = false
         panel.prompt = "Choose"
@@ -212,7 +214,15 @@ private struct SettingsView: View {
     private var audio: some View {
         Form {
             Section("Recording") {
-                LabeledContent("Microphone", value: "System Default")
+                Picker("Microphone", selection: store.binding(\.inputDeviceUID)) {
+                    Text("System Default").tag("")
+                    ForEach(store.inputs, id: \.uid) { input in Text(input.name).tag(input.uid) }
+                    let saved = store.configuration.inputDeviceUID
+                    if !saved.isEmpty && !store.inputs.contains(where: { $0.uid == saved }) {
+                        Text("Disconnected device (uses System Default)").tag(saved)
+                    }
+                }
+                .help("Disconnected choices fall back to the system default input.")
                 Picker("Maximum recording", selection: store.binding(\.recordingLimit)) {
                     ForEach([5.0, 15, 30, 45, 60], id: \.self) { seconds in
                         Text("\(Int(seconds)) seconds").tag(seconds)
@@ -281,7 +291,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true); window?.makeKeyAndOrderFront(nil)
     }
     private func prepare(_ configuration: Configuration) {
-        store.configuration = configuration; store.error = nil; store.refreshPermissions()
+        store.configuration = configuration; store.error = nil; store.refreshPermissions(); store.refreshInputs()
         if window == nil {
             let host = NSHostingView(rootView: SettingsView(store: store))
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 510),

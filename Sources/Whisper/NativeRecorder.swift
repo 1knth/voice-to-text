@@ -1,4 +1,5 @@
 import AVFoundation
+import AudioToolbox
 import Foundation
 import WhisperCapture
 import WhisperCore
@@ -36,11 +37,11 @@ final class NativeRecorder {
 
     /// Serialize blocking engine setup away from the main thread. Stop requests use
     /// the same queue, so a release during setup cannot race engine startup.
-    func startAsync(url: URL, durationLimit: TimeInterval, completion: @escaping (Error?) -> Void) {
+    func startAsync(url: URL, durationLimit: TimeInterval, inputUID: String, completion: @escaping (Error?) -> Void) {
         lifecycle.submit { [weak self] in
             guard let self else { return }
             let result: Result<Void, Error>
-            do { try self.start(url: url, durationLimit: durationLimit); result = .success(()) }
+            do { try self.start(url: url, durationLimit: durationLimit, inputUID: inputUID); result = .success(()) }
             catch { result = .failure(error) }
             DispatchQueue.main.async {
                 if case .failure(let error) = result { completion(error) }
@@ -56,8 +57,9 @@ final class NativeRecorder {
         }
     }
 
-    func start(url: URL, durationLimit: TimeInterval) throws {
+    func start(url: URL, durationLimit: TimeInterval, inputUID: String) throws {
         let node = engine.inputNode
+        try bindInput(node, uid: inputUID)
         try prepare(url: url, format: node.outputFormat(forBus: 0), durationLimit: durationLimit)
         node.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
             self?.capture(buffer)
@@ -67,8 +69,25 @@ final class NativeRecorder {
         do { try engine.start() } catch { _ = stop(); throw error }
         configurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-                self?.onFailure?(AppFailure("Microphone configuration changed. Recording stopped; try again with the intended input."))
+                // Binding the input posts one change while the engine keeps running;
+                // only a change that stopped the engine interrupts recording.
+                guard let self, !self.engine.isRunning else { return }
+                self.onFailure?(AppFailure("Microphone configuration changed. Recording stopped; try again with the intended input."))
             }
+    }
+
+    /// Left unbound, macOS AVAudioEngine runs input through an aggregate with the
+    /// default output device. When that output cannot clock with the mic (for
+    /// example HDMI display audio), start stalls for ~10 s and then fails.
+    private func bindInput(_ node: AVAudioInputNode, uid: String) throws {
+        guard var device = AudioInput.deviceID(uid: uid) else {
+            throw AppFailure("No microphone selected. Choose one in Whisper Settings → Audio.")
+        }
+        guard let unit = node.audioUnit,
+              AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global,
+                                   0, &device, UInt32(MemoryLayout<AudioObjectID>.size)) == noErr else {
+            throw AppFailure("Could not open the selected microphone.")
+        }
     }
 
     private func prepare(url: URL, format: AVAudioFormat, durationLimit: TimeInterval) throws {
@@ -259,6 +278,44 @@ final class NativeRecorder {
             print("Capture passed: \(Int(rate)) Hz, \(channels) channel(s), \(String(format: "%.2f", Double(file.length) / 16000)) seconds, 4,800–12,000-frame callbacks.")
             try FileManager.default.removeItem(at: url)
         }
+    }
+
+    /// Live check of the configured input through the real recorder; records two
+    /// seconds into a private temporary file that is deleted afterwards.
+    static func verifyMicrophone() throws {
+        var config = Configuration()
+        if let data = UserDefaults.standard.data(forKey: "configuration"),
+           let saved = try? JSONDecoder().decode(Configuration.self, from: data) { config = saved }
+        let name = AudioInput.all().first { $0.uid == config.inputDeviceUID }?.name ?? "System Default"
+        print("Input: \(name) (\(config.inputDeviceUID.isEmpty ? "default" : config.inputDeviceUID))")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("whisper-mic-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
+                                               attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("recording.wav")
+        let recorder = NativeRecorder()
+        var ready: Date?, failure: Error?
+        recorder.onReady = { ready = Date() }
+        recorder.onFailure = { failure = $0 }
+        let began = Date()
+        try recorder.start(url: url, durationLimit: 60, inputUID: config.inputDeviceUID)
+        print(String(format: "Engine started in %.2f s.", Date().timeIntervalSince(began)))
+        RunLoop.main.run(until: Date().addingTimeInterval(2))
+        let stopError = recorder.stop()
+        if let failure { throw failure }
+        if let stopError { throw stopError }
+        guard let ready else { throw AppFailure("No audio arrived within two seconds.") }
+        print(String(format: "First audio after %.2f s; peak level %.3f.", ready.timeIntervalSince(began),
+                     whisper_level_load()))
+        let file = try AVAudioFile(forReading: url)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)) else {
+            throw AppFailure("Microphone test output unavailable.")
+        }
+        try file.read(into: buffer)
+        let samples = UnsafeBufferPointer(start: buffer.floatChannelData?[0], count: Int(buffer.frameLength))
+        let peak = samples.reduce(Float(0)) { max($0, abs($1)) }
+        print(String(format: "Wrote %.2f s of 16 kHz audio; recording peak %.4f.", Double(file.length) / 16000, peak))
+        if peak == 0 { throw AppFailure("The microphone delivered pure silence. A MacBook mutes its built-in microphone while the lid is closed, and macOS also sends silence when microphone permission is missing.") }
     }
 
     /// Caller must stop capture before deleting audio. Worker completion closes the file.
