@@ -38,6 +38,37 @@ private struct StartupMeasurement {
     }
 }
 
+private final class LiveSampleBuffer {
+    private let lock = NSLock()
+    private var samples: [Float] = []
+    private let limit = 60 * 16_000
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        guard let ptr = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
+        let count = Int(buffer.frameLength)
+        lock.lock()
+        let room = max(0, limit - samples.count)
+        if room > 0 {
+            let take = min(room, count)
+            samples.append(contentsOf: UnsafeBufferPointer(start: ptr, count: take))
+        }
+        lock.unlock()
+    }
+
+    func snapshot(minTotal: Int, minDeltaFrom previousCount: Int) -> [Float]? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard samples.count >= minTotal, samples.count - previousCount >= 3_200 else { return nil }
+        return samples
+    }
+
+    func clear() {
+        lock.lock()
+        samples.removeAll(keepingCapacity: false)
+        lock.unlock()
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private let statusLine = NSMenuItem(title: "Ready", action: nil, keyEquivalent: "")
@@ -46,7 +77,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var themeItems: [HUDTheme: NSMenuItem] = [:]
     private let hotkey = HotkeyController()
     private let hud = RecordingHUD()
-    private let livePreview = LiveSpeechPreview()
+    private let liveSamples = LiveSampleBuffer()
+    private var liveTimer: Timer?
+    private var livePartialInFlight = false
+    private var lastPartialSampleCount = 0
     private let settings = SettingsController()
     private let delivery = TargetDelivery()
     private var config = Configuration()
@@ -105,6 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(try? JSONEncoder().encode(config), forKey: "configuration")
         TargetSnapshot.prepareAccessibility()
         hud.setTheme(config.hudTheme)
+        ParakeetEngine.shared.warmUp(config: config)
         buildMenu(); bindShortcut()
         hotkey.onPress = { [weak self] action in self?.start(action: action) }
         hotkey.onRelease = { [weak self] in self?.stop() }
@@ -120,7 +155,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if themeChanged {
                 self.hud.setTheme(config.hudTheme)
                 self.updateThemeMenu()
-                if config.hudTheme.showsLiveWords { LiveSpeechPreview.requestAuthorizationIfNeeded() }
             }
             return nil
         }
@@ -148,6 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.hud.hide(immediately: true)
                 self?.cancel()
+                ParakeetEngine.shared.unload()
             })
         }
         observers.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
@@ -203,7 +238,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(try? JSONEncoder().encode(config), forKey: "configuration")
         hud.setTheme(theme)
         updateThemeMenu()
-        if theme.showsLiveWords { LiveSpeechPreview.requestAuthorizationIfNeeded() }
     }
 
     private func bindShortcut() {
@@ -299,14 +333,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self, self.gate.owns(job) else { return }
                 self.stop()
             }
-            if jobConfig.showHUD && jobConfig.hudTheme.showsLiveWords {
-                livePreview.start { [weak self] text in
-                    guard let self, self.gate.owns(job),
-                          [.starting, .recording].contains(self.gate.phase) else { return }
-                    self.hud.updateLiveText(text)
-                }
+            ParakeetEngine.shared.warmUp(config: jobConfig)
+            if jobConfig.showHUD && jobConfig.hudTheme.showsLiveWords && ParakeetEngine.shared.canHandle(config: jobConfig) {
+                stopLiveStream()
                 recorder.onConvertedBuffer = { [weak self] buffer in
-                    self?.livePreview.append(buffer)
+                    self?.liveSamples.append(buffer)
+                }
+                liveTimer = commonTimer(interval: 0.30, repeats: true) { [weak self] _ in
+                    self?.pollLiveTranscript(job: job)
                 }
             }
             startupMeasurement?.mark("recorder-setup-begin")
@@ -329,7 +363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let job = gate.id, [.starting, .recording].contains(gate.phase) else { return }
         guard let recorder else { finish(message: "Recording cancelled before microphone readiness."); return }
         guard gate.advance(job, to: .stopping) else { return }
-        livePreview.stop()
+        stopLiveStream()
         maxTimer?.invalidate(); startupTimer?.invalidate(); refresh()
         guard !recorderStopping else { return }
         recorderStopping = true
@@ -387,9 +421,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func pollLiveTranscript(job: UUID) {
+        guard gate.owns(job), gate.phase == .recording, !livePartialInFlight else { return }
+        guard let snapshot = liveSamples.snapshot(minTotal: 6_400, minDeltaFrom: lastPartialSampleCount) else { return }
+        livePartialInFlight = true
+        lastPartialSampleCount = snapshot.count
+        ParakeetEngine.shared.transcribeSamples(snapshot, config: jobConfig) { [weak self] result in
+            guard let self else { return }
+            self.livePartialInFlight = false
+            guard self.gate.owns(job), self.gate.phase == .recording else { return }
+            if case .success(let text?) = result, !text.isEmpty {
+                self.hud.updateLiveText(text)
+            }
+        }
+    }
+
+    private func stopLiveStream() {
+        liveTimer?.invalidate()
+        liveTimer = nil
+        livePartialInFlight = false
+        lastPartialSampleCount = 0
+        liveSamples.clear()
+    }
+
     private func cancel(message: String = "Cancelled.") {
         guard gate.id != nil else { return }
-        cancelling = true; livePreview.stop(); maxTimer?.invalidate(); startupTimer?.invalidate(); hud.hide()
+        cancelling = true; stopLiveStream(); maxTimer?.invalidate(); startupTimer?.invalidate(); hud.hide()
         if let transcriber, transcriber.isRunning {
             feedback(message); transcriber.cancel() // Wait for exit before cleanup/new job.
         } else if let recorder = self.recorder, !recorderStopping {
@@ -404,7 +461,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else { finish(message: message) }
     }
     private func finish(message: String, completedTranscript: String? = nil) {
-        livePreview.stop()
+        stopLiveStream()
         maxTimer?.invalidate(); startupTimer?.invalidate()
         maxTimer = nil; startupTimer = nil
         // Recorder stop completion owns this point; never delete its audio while
@@ -468,6 +525,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         shortcutRetryTimer?.invalidate(); shortcutRetryTimer = nil
         hud.hide(immediately: true); hotkey.uninstall()
+        ParakeetEngine.shared.unloadSync()
         if gate.id != nil && transcriber?.isRunning == true {
             quitting = true; cancel(); return .terminateLater
         }

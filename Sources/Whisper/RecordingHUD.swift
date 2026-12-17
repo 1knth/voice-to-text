@@ -63,8 +63,6 @@ private final class HUDCanvasView: NSView {
         switch theme {
         case .liquidPill:
             drawLiquidPill(in: ctx)
-        case .silkNotch:
-            drawSilkNotch(in: ctx)
         case .whisperBar:
             drawWhisperBar(in: ctx)
         }
@@ -229,73 +227,6 @@ private final class HUDCanvasView: NSView {
         if let glow = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: glowColors, locations: [0, 1]) {
             ctx.drawRadialGradient(glow, startCenter: CGPoint(x: rect.midX, y: midY), startRadius: 0,
                                    endCenter: CGPoint(x: rect.midX, y: midY), endRadius: 16, options: [])
-        }
-    }
-
-    private func drawSilkNotch(in ctx: CGContext) {
-        let w = morphWidth
-        let h = morphHeight
-        let rt: CGFloat = h > 42 ? 12 : 10
-        let rb: CGFloat = h > 42 ? 20 : 11
-        let leftX = (bounds.width - w) / 2
-        let path = notchPath(leftX: leftX, width: w, height: h, rt: rt, rb: rb)
-
-        ctx.saveGState()
-        ctx.setShadow(offset: CGSize(width: 0, height: 10), blur: 22, color: NSColor(white: 0, alpha: 0.55).cgColor)
-        ctx.addPath(path)
-        ctx.setFillColor(NSColor(calibratedRed: 0.02, green: 0.02, blue: 0.025, alpha: 1).cgColor)
-        ctx.fillPath()
-        ctx.restoreGState()
-
-        let rim = notchRimPath(leftX: leftX, width: w, height: h, rt: rt, rb: rb)
-        ctx.saveGState()
-        ctx.addPath(rim)
-        ctx.setLineWidth(1)
-        ctx.replacePathWithStrokedPath()
-        ctx.clip()
-        let rimColors = [
-            NSColor(white: 1, alpha: 0.02).cgColor,
-            NSColor(white: 1, alpha: 0.07).cgColor,
-            NSColor(white: 1, alpha: 0.14).cgColor
-        ] as CFArray
-        if let rimGrad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: rimColors, locations: [0, 0.65, 1]) {
-            ctx.drawLinearGradient(rimGrad, start: CGPoint(x: bounds.midX, y: 0),
-                                   end: CGPoint(x: bounds.midX, y: h), options: [])
-        }
-        ctx.restoreGState()
-
-        let shoulderY: CGFloat = 16
-        if visualState != .finished {
-            let dotAlpha: CGFloat = visualState == .refining ? 0.42 : 0.96
-            let dotRect = CGRect(x: leftX + 18, y: shoulderY - 3.5, width: 7, height: 7)
-            ctx.saveGState()
-            if visualState == .listening {
-                ctx.setShadow(offset: .zero, blur: 6, color: NSColor(calibratedRed: 0.96, green: 0.95, blue: 0.94, alpha: 0.45).cgColor)
-            }
-            ctx.setFillColor(NSColor(calibratedRed: 0.96, green: 0.95, blue: 0.94, alpha: dotAlpha).cgColor)
-            ctx.fillEllipse(in: dotRect)
-            ctx.restoreGState()
-
-            let eqWidth: CGFloat = 22
-            let eqOriginX = leftX + w - 18 - eqWidth
-            drawMicroEQ(in: ctx, originX: eqOriginX, centerY: shoulderY, count: 5,
-                        barWidth: 2.2, gap: 2.75, maxHalfHeight: 7.5,
-                        color: NSColor(calibratedRed: 0.96, green: 0.95, blue: 0.94,
-                                       alpha: visualState == .refining ? 0.38 : 0.92),
-                        soft: visualState == .refining)
-        }
-
-        if h > 44 && !liveText.isEmpty {
-            let textRect = CGRect(x: leftX + 20, y: 33, width: w - 40, height: 22)
-            drawFadingWords(liveText, in: ctx, rect: textRect, fontSize: 13,
-                            centered: true, darkSurface: true,
-                            shimmer: visualState == .refining,
-                            settled: visualState == .finished)
-        }
-
-        if visualState == .refining || visualState == .finished {
-            drawHorizontalFadeStroke(in: ctx, minX: leftX + 28, maxX: leftX + w - 28, y: h - 0.8,
-                                     lineWidth: 1.2, peak: NSColor(white: 1, alpha: 0.85))
         }
     }
 
@@ -504,50 +435,6 @@ private final class HUDCanvasView: NSView {
         ctx.endTransparencyLayer()
         ctx.restoreGState()
     }
-
-    private func notchPath(leftX: CGFloat, width w: CGFloat, height h: CGFloat, rt: CGFloat, rb: CGFloat) -> CGPath {
-        let p = CGMutablePath()
-        let x0 = leftX - rt
-        let xl = leftX
-        let xr = leftX + w
-        let x1 = leftX + w + rt
-        p.move(to: CGPoint(x: x0, y: 0))
-        p.addCurve(to: CGPoint(x: xl, y: rt),
-                   control1: CGPoint(x: x0 + rt * 0.62, y: 0),
-                   control2: CGPoint(x: xl, y: rt * 0.38))
-        p.addLine(to: CGPoint(x: xl, y: h - rb))
-        p.addCurve(to: CGPoint(x: xl + rb, y: h),
-                   control1: CGPoint(x: xl, y: h - rb * 0.36),
-                   control2: CGPoint(x: xl + rb * 0.36, y: h))
-        p.addLine(to: CGPoint(x: xr - rb, y: h))
-        p.addCurve(to: CGPoint(x: xr, y: h - rb),
-                   control1: CGPoint(x: xr - rb * 0.36, y: h),
-                   control2: CGPoint(x: xr, y: h - rb * 0.36))
-        p.addLine(to: CGPoint(x: xr, y: rt))
-        p.addCurve(to: CGPoint(x: x1, y: 0),
-                   control1: CGPoint(x: xr, y: rt * 0.38),
-                   control2: CGPoint(x: xr + rt * 0.38, y: 0))
-        p.closeSubpath()
-        return p
-    }
-
-    private func notchRimPath(leftX: CGFloat, width w: CGFloat, height h: CGFloat, rt: CGFloat, rb: CGFloat) -> CGPath {
-        let p = CGMutablePath()
-        let xl = leftX + 0.5
-        let xr = leftX + w - 0.5
-        let yb = h - 0.5
-        p.move(to: CGPoint(x: xl, y: rt))
-        p.addLine(to: CGPoint(x: xl, y: h - rb))
-        p.addCurve(to: CGPoint(x: leftX + rb, y: yb),
-                   control1: CGPoint(x: xl, y: h - rb * 0.36),
-                   control2: CGPoint(x: leftX + rb * 0.36, y: yb))
-        p.addLine(to: CGPoint(x: leftX + w - rb, y: yb))
-        p.addCurve(to: CGPoint(x: xr, y: h - rb),
-                   control1: CGPoint(x: leftX + w - rb * 0.36, y: yb),
-                   control2: CGPoint(x: xr, y: h - rb * 0.36))
-        p.addLine(to: CGPoint(x: xr, y: rt))
-        return p
-    }
 }
 
 final class RecordingHUD {
@@ -680,16 +567,10 @@ final class RecordingHUD {
             ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == screenID
         } ?? NSScreen.main ?? NSScreen.screens.first
         guard let screen else { return }
+        let frame = screen.visibleFrame
         let size = panel.frame.size
-        let origin: NSPoint
-        if theme == .silkNotch {
-            origin = NSPoint(x: (screen.frame.midX - size.width / 2).rounded(),
-                             y: (screen.frame.maxY - size.height).rounded())
-        } else {
-            let frame = screen.visibleFrame
-            origin = NSPoint(x: (frame.midX - size.width / 2).rounded(),
+        let origin = NSPoint(x: (frame.midX - size.width / 2).rounded(),
                              y: (frame.minY + 14).rounded())
-        }
         guard panel.frame.origin != origin else { return }
         panel.setFrameOrigin(origin)
     }
@@ -718,40 +599,26 @@ final class RecordingHUD {
             panel.setContentSize(size)
             canvas.frame = NSRect(origin: .zero, size: size)
         }
-        panel.level = theme == .silkNotch
-            ? NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
-            : .floating
+        panel.level = .floating
     }
 
     private static func panelSize(for theme: HUDTheme) -> NSSize {
         switch theme {
         case .liquidPill: return NSSize(width: 212, height: 76)
-        case .silkNotch: return NSSize(width: 380, height: 96)
         case .whisperBar: return NSSize(width: 424, height: 76)
         }
     }
 
     private func updateTargetDimensions() {
+        targetHeight = 40
         switch theme {
         case .liquidPill:
-            targetHeight = 40
             switch canvas.visualState {
             case .listening: targetWidth = 168
             case .refining: targetWidth = 40
             case .finished: targetWidth = 96
             }
-        case .silkNotch:
-            let hasWords = !canvas.liveText.isEmpty
-            switch canvas.visualState {
-            case .listening, .refining:
-                targetWidth = hasWords ? 314 : 276
-                targetHeight = hasWords ? 62 : 33
-            case .finished:
-                targetWidth = hasWords ? 314 : 230
-                targetHeight = hasWords ? 62 : 33
-            }
         case .whisperBar:
-            targetHeight = 40
             if canvas.liveText.isEmpty {
                 targetWidth = canvas.visualState == .refining ? 40 : 88
             } else {
@@ -873,8 +740,7 @@ final class RecordingHUD {
                 throw AppFailure("HUD preview has opaque corner pixels.")
             }
         }
-        let probeY = theme == .silkNotch ? Int(20 * scale) : pixelH / 2
-        guard let center = bitmap.colorAt(x: pixelW / 2, y: probeY), center.alphaComponent > 0.5 else {
+        guard let center = bitmap.colorAt(x: pixelW / 2, y: pixelH / 2), center.alphaComponent > 0.5 else {
             throw AppFailure("HUD preview body is missing.")
         }
         guard let png = bitmap.representation(using: .png, properties: [:]) else {

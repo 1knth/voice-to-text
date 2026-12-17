@@ -1,5 +1,6 @@
 #ifndef WHISPER_CAPTURE_H
 #define WHISPER_CAPTURE_H
+#include <stddef.h>
 #include <stdint.h>
 
 // First-party bounded single-producer/single-consumer slot queue.
@@ -18,4 +19,18 @@ void whisper_level_store(float level);
 float whisper_level_load(void);
 // Frame-rate-independent asymmetric response, with long pauses capped at 50 ms.
 double whisper_level_step(double current, double target, double delta);
+
+typedef struct WhisperParakeetHandle WhisperParakeetHandle;
+WhisperParakeetHandle *whisper_parakeet_open(const char *ggml_lib_path,
+                                             const char *ggml_base_lib_path,
+                                             const char *backend_dir,
+                                             const char *parakeet_lib_path,
+                                             const char *model_path);
+int whisper_parakeet_transcribe(WhisperParakeetHandle *handle,
+                                const float *samples,
+                                int n_samples,
+                                int n_threads,
+                                char *out_buf,
+                                size_t out_cap);
+void whisper_parakeet_close(WhisperParakeetHandle *handle);
 #endif

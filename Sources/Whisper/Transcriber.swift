@@ -8,9 +8,32 @@ final class Transcriber {
     private var deadline: DispatchWorkItem?
     private var cancelled = false
     private var timedOut = false
+    private var inProcessRunning = false
 
     func start(audio: URL, directory: URL, config: Configuration,
                completion: @escaping (Result<String?, Error>) -> Void) throws {
+        cancelled = false; timedOut = false
+        if ParakeetEngine.shared.canHandle(config: config) {
+            inProcessRunning = true
+            let timeout = DispatchWorkItem { [weak self] in
+                guard let self, self.inProcessRunning else { return }
+                self.timedOut = true
+                self.inProcessRunning = false
+                completion(.failure(AppFailure("Transcription timed out.")))
+            }
+            deadline = timeout
+            DispatchQueue.main.asyncAfter(deadline: .now() + config.transcriptionTimeout, execute: timeout)
+            ParakeetEngine.shared.transcribeAudioFile(audio, config: config) { [weak self] result in
+                guard let self else { return }
+                let wasRunning = self.inProcessRunning
+                self.deadline?.cancel(); self.deadline = nil; self.inProcessRunning = false
+                if !wasRunning { return }
+                if self.cancelled { completion(.failure(AppFailure("Cancelled."))); return }
+                if self.timedOut { return }
+                completion(result)
+            }
+            return
+        }
         guard let manifest = Bundle.main.url(forResource: "ApprovedInference", withExtension: "json") else {
             throw AppFailure("Local inference approval is missing. Use the built Whisper.app bundle.")
         }
@@ -67,7 +90,8 @@ final class Transcriber {
     }
 
     func cancel() {
-        cancelled = true; deadline?.cancel()
+        cancelled = true; deadline?.cancel(); deadline = nil
+        inProcessRunning = false
         if let process { terminate(process) }
     }
 
@@ -77,5 +101,5 @@ final class Transcriber {
             if let process, process.isRunning { kill(process.processIdentifier, SIGKILL) }
         }
     }
-    var isRunning: Bool { process?.isRunning == true }
+    var isRunning: Bool { inProcessRunning || process?.isRunning == true }
 }

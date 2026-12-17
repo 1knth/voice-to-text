@@ -74,7 +74,7 @@ public struct Configuration: Codable {
         preserveClipboard = try value(.preserveClipboard, d.preserveClipboard)
         terminalBestEffort = try value(.terminalBestEffort, d.terminalBestEffort)
         showHUD = try value(.showHUD, d.showHUD)
-        hudTheme = try value(.hudTheme, d.hudTheme)
+        hudTheme = (try? c.decodeIfPresent(HUDTheme.self, forKey: .hudTheme)) ?? d.hudTheme
         inputDeviceUID = try value(.inputDeviceUID, d.inputDeviceUID)
         recordingLimit = try value(.recordingLimit, d.recordingLimit)
         transcriptionTimeout = try value(.transcriptionTimeout, d.transcriptionTimeout)
@@ -119,19 +119,17 @@ public enum InferenceCLI {
 
 public enum HUDTheme: String, Codable, CaseIterable, Hashable {
     case liquidPill
-    case silkNotch
     case whisperBar
 
     public var label: String {
         switch self {
         case .liquidPill: return "Liquid Pill"
-        case .silkNotch: return "Silk Notch"
         case .whisperBar: return "Whisper Bar"
         }
     }
 
     public var showsLiveWords: Bool {
-        self == .silkNotch || self == .whisperBar
+        self == .whisperBar
     }
 }
 

@@ -113,6 +113,9 @@ final class DictationTests: XCTestCase {
             let restored = try JSONDecoder().decode(Configuration.self, from: JSONEncoder().encode(config))
             XCTAssertEqual(restored.hudTheme, theme)
         }
+        let removedTheme = Data(#"{"hudTheme":"silkNotch"}"#.utf8)
+        let fallback = try JSONDecoder().decode(Configuration.self, from: removedTheme)
+        XCTAssertEqual(fallback.hudTheme, .liquidPill)
     }
     func testDeliveryModeMapsToSettings() {
         var config = Configuration()
