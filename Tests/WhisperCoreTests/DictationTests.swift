@@ -104,6 +104,15 @@ final class DictationTests: XCTestCase {
         XCTAssertEqual(restored.keyCode, 5)
         XCTAssertEqual(restored.deliveryMode, .type)
         XCTAssertFalse(restored.preserveClipboard)
+        XCTAssertEqual(restored.hudTheme, .liquidPill)
+    }
+    func testHUDThemeRoundTrip() throws {
+        for theme in HUDTheme.allCases {
+            var config = Configuration()
+            config.hudTheme = theme
+            let restored = try JSONDecoder().decode(Configuration.self, from: JSONEncoder().encode(config))
+            XCTAssertEqual(restored.hudTheme, theme)
+        }
     }
     func testDeliveryModeMapsToSettings() {
         var config = Configuration()

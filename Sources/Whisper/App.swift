@@ -43,8 +43,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let statusLine = NSMenuItem(title: "Ready", action: nil, keyEquivalent: "")
     private let resultLine = NSMenuItem(title: "Hold your shortcut to dictate", action: nil, keyEquivalent: "")
     private var cancelItem: NSMenuItem!, copyItem: NSMenuItem!
+    private var themeItems: [HUDTheme: NSMenuItem] = [:]
     private let hotkey = HotkeyController()
     private let hud = RecordingHUD()
+    private let livePreview = LiveSpeechPreview()
     private let settings = SettingsController()
     private let delivery = TargetDelivery()
     private var config = Configuration()
@@ -102,6 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         UserDefaults.standard.set(try? JSONEncoder().encode(config), forKey: "configuration")
         TargetSnapshot.prepareAccessibility()
+        hud.setTheme(config.hudTheme)
         buildMenu(); bindShortcut()
         hotkey.onPress = { [weak self] action in self?.start(action: action) }
         hotkey.onRelease = { [weak self] in self?.stop() }
@@ -110,9 +113,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return "App unavailable." }
             guard self.gate.phase == .idle else { return "Finish or cancel dictation before changing settings." }
             let shortcutChanged = self.config.keyCode != config.keyCode || self.config.modifiers != config.modifiers
+            let themeChanged = self.config.hudTheme != config.hudTheme
             self.config = config
             UserDefaults.standard.set(try? JSONEncoder().encode(config), forKey: "configuration")
             if shortcutChanged { self.bindShortcut() }
+            if themeChanged {
+                self.hud.setTheme(config.hudTheme)
+                self.updateThemeMenu()
+                if config.hudTheme.showsLiveWords { LiveSpeechPreview.requestAuthorizationIfNeeded() }
+            }
             return nil
         }
         settings.onPermission = { [weak self] in self?.permissionHelp() }
@@ -157,6 +166,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu(); menu.addItem(statusLine); menu.addItem(resultLine); menu.addItem(.separator())
         cancelItem = menu.addItem(withTitle: "Cancel Dictation", action: #selector(cancelAction), keyEquivalent: "")
         copyItem = menu.addItem(withTitle: "Copy Last Transcript", action: #selector(copyLast), keyEquivalent: "")
+        let themeMenuItem = NSMenuItem(title: "HUD Theme", action: nil, keyEquivalent: "")
+        let themeMenu = NSMenu()
+        themeItems.removeAll()
+        for theme in HUDTheme.allCases {
+            let item = NSMenuItem(title: theme.label, action: #selector(selectTheme(_:)), keyEquivalent: "")
+            item.representedObject = theme.rawValue
+            item.target = self
+            themeMenu.addItem(item)
+            themeItems[theme] = item
+        }
+        themeMenuItem.submenu = themeMenu
+        menu.addItem(themeMenuItem)
         menu.addItem(.separator())
         menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         menu.addItem(withTitle: "Permission Help…", action: #selector(permissionHelp), keyEquivalent: "")
@@ -165,7 +186,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator()); menu.addItem(withTitle: "Quit Whisper", action: #selector(quit), keyEquivalent: "q")
         menu.autoenablesItems = false
         for item in menu.items where item.action != nil { item.target = self }
-        statusItem.menu = menu; refresh()
+        statusItem.menu = menu; updateThemeMenu(); refresh()
+    }
+
+    private func updateThemeMenu() {
+        for (theme, item) in themeItems {
+            item.state = theme == config.hudTheme ? .on : .off
+        }
+    }
+
+    @objc private func selectTheme(_ sender: NSMenuItem) {
+        guard gate.phase == .idle,
+              let raw = sender.representedObject as? String,
+              let theme = HUDTheme(rawValue: raw) else { return }
+        config.hudTheme = theme
+        UserDefaults.standard.set(try? JSONEncoder().encode(config), forKey: "configuration")
+        hud.setTheme(theme)
+        updateThemeMenu()
+        if theme.showsLiveWords { LiveSpeechPreview.requestAuthorizationIfNeeded() }
     }
 
     private func bindShortcut() {
@@ -190,7 +228,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.image = NSImage(systemSymbolName: gate.phase == .recording ? "mic.fill" : "mic",
             accessibilityDescription: gate.phase.label)
         cancelItem?.isEnabled = gate.phase != .idle; copyItem?.isEnabled = lastTranscript != nil
-        hud.show(gate.phase, enabled: jobConfig.showHUD)
+        for item in themeItems.values { item.isEnabled = gate.phase == .idle }
+        hud.show(gate.phase, enabled: jobConfig.showHUD, theme: jobConfig.hudTheme)
         if gate.phase == .idle { updateIdleStatus() }
     }
     private func feedback(_ text: String) { resultLine.title = text; resultLine.toolTip = text }
@@ -207,7 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startupMeasurement?.mark("hotkey-delivered")
         cancelling = false; jobConfig = config
         let targetApplication = NSWorkspace.shared.frontmostApplication
-        hud.begin(on: nil); refresh()
+        hud.begin(on: nil, theme: jobConfig.hudTheme); refresh()
         startupMeasurement?.mark("hud-requested")
         // Accessibility queries can take hundreds of milliseconds. Keep them off
         // AppKit's run loop so the opening HUD animation can be presented promptly.
@@ -217,7 +256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self, self.gate.owns(job),
                       [.starting, .recording, .stopping].contains(self.gate.phase) else { return }
                 self.target = snapshot
-                self.hud.begin(on: snapshot?.screen)
+                self.hud.begin(on: snapshot?.screen, theme: self.jobConfig.hudTheme)
             }
         }
         let permission = AVCaptureDevice.authorizationStatus(for: .audio)
@@ -260,6 +299,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self, self.gate.owns(job) else { return }
                 self.stop()
             }
+            if jobConfig.showHUD && jobConfig.hudTheme.showsLiveWords {
+                livePreview.start { [weak self] text in
+                    guard let self, self.gate.owns(job),
+                          [.starting, .recording].contains(self.gate.phase) else { return }
+                    self.hud.updateLiveText(text)
+                }
+                recorder.onConvertedBuffer = { [weak self] buffer in
+                    self?.livePreview.append(buffer)
+                }
+            }
             startupMeasurement?.mark("recorder-setup-begin")
             recorder.startAsync(url: dir.appendingPathComponent("recording.wav"), durationLimit: jobConfig.recordingLimit,
                                 inputUID: jobConfig.inputDeviceUID) { [weak self] error in
@@ -280,6 +329,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let job = gate.id, [.starting, .recording].contains(gate.phase) else { return }
         guard let recorder else { finish(message: "Recording cancelled before microphone readiness."); return }
         guard gate.advance(job, to: .stopping) else { return }
+        livePreview.stop()
         maxTimer?.invalidate(); startupTimer?.invalidate(); refresh()
         guard !recorderStopping else { return }
         recorderStopping = true
@@ -333,13 +383,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         delivery.deliver(text, config: settings, target: target, changed: false,
                          globalPaste: settings.automaticPaste) { [weak self] message in
             guard let self, self.gate.owns(job) else { return }
-            self.finish(message: message)
+            self.finish(message: message, completedTranscript: text)
         }
     }
 
     private func cancel(message: String = "Cancelled.") {
         guard gate.id != nil else { return }
-        cancelling = true; maxTimer?.invalidate(); startupTimer?.invalidate(); hud.hide()
+        cancelling = true; livePreview.stop(); maxTimer?.invalidate(); startupTimer?.invalidate(); hud.hide()
         if let transcriber, transcriber.isRunning {
             feedback(message); transcriber.cancel() // Wait for exit before cleanup/new job.
         } else if let recorder = self.recorder, !recorderStopping {
@@ -353,7 +403,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             feedback(message) // The queued stop callback owns cleanup.
         } else { finish(message: message) }
     }
-    private func finish(message: String) {
+    private func finish(message: String, completedTranscript: String? = nil) {
+        livePreview.stop()
         maxTimer?.invalidate(); startupTimer?.invalidate()
         maxTimer = nil; startupTimer = nil
         // Recorder stop completion owns this point; never delete its audio while
@@ -365,6 +416,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             catch { result = "Temporary audio cleanup failed. Check \(jobFiles?.root.path ?? "the macOS temporary folder")." }
         }
         directory = nil; transcriber = nil; recorderStopping = false; gate.finish(); target = nil; cancelling = false
+        if let completedTranscript {
+            hud.complete(transcript: completedTranscript, enabled: jobConfig.showHUD, theme: jobConfig.hudTheme)
+        }
         feedback(result); refresh()
         if quitting { NSApp.reply(toApplicationShouldTerminate: true) }
     }
@@ -477,8 +531,18 @@ struct WhisperMain {
             return // Structural metadata only: never reads note text or posts keys.
         }
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--render-hud" {
-            do { try RecordingHUD().renderPreview(to: URL(fileURLWithPath: CommandLine.arguments[2])); print("HUD preview passed transparent-surround and visible-circle checks.") }
+            do { try RecordingHUD().renderPreview(to: URL(fileURLWithPath: CommandLine.arguments[2])); print("HUD preview passed transparent-surround and geometry checks.") }
             catch { fputs("HUD preview failed: \(error.localizedDescription)\n", stderr); exit(1) }
+            return
+        }
+        if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "--render-hud-theme",
+           let theme = HUDTheme(rawValue: CommandLine.arguments[2]),
+           let state = HUDVisualState(rawValue: CommandLine.arguments[3]) {
+            do {
+                try RecordingHUD().renderPreview(to: URL(fileURLWithPath: CommandLine.arguments[4]),
+                                                 theme: theme, state: state)
+                print("HUD theme preview rendered: \(theme.rawValue) (\(state.rawValue)).")
+            } catch { fputs("HUD theme preview failed: \(error.localizedDescription)\n", stderr); exit(1) }
             return
         }
         if CommandLine.arguments.contains("--self-test-capture") {

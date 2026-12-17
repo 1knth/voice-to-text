@@ -52,6 +52,7 @@ public struct Configuration: Codable {
     public var preserveClipboard = false
     public var terminalBestEffort = false
     public var showHUD = true
+    public var hudTheme: HUDTheme = .liquidPill
     /// Core Audio device UID; empty follows the system default input.
     public var inputDeviceUID = ""
     public var recordingLimit = 60.0
@@ -73,6 +74,7 @@ public struct Configuration: Codable {
         preserveClipboard = try value(.preserveClipboard, d.preserveClipboard)
         terminalBestEffort = try value(.terminalBestEffort, d.terminalBestEffort)
         showHUD = try value(.showHUD, d.showHUD)
+        hudTheme = try value(.hudTheme, d.hudTheme)
         inputDeviceUID = try value(.inputDeviceUID, d.inputDeviceUID)
         recordingLimit = try value(.recordingLimit, d.recordingLimit)
         transcriptionTimeout = try value(.transcriptionTimeout, d.transcriptionTimeout)
@@ -98,6 +100,24 @@ public enum Transcript {
         let text = raw.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         guard !text.isEmpty, !["[BLANK_AUDIO]", "[NO_SPEECH]"].contains(text.uppercased()) else { return nil }
         return text
+    }
+}
+
+public enum HUDTheme: String, Codable, CaseIterable, Hashable {
+    case liquidPill
+    case silkNotch
+    case whisperBar
+
+    public var label: String {
+        switch self {
+        case .liquidPill: return "Liquid Pill"
+        case .silkNotch: return "Silk Notch"
+        case .whisperBar: return "Whisper Bar"
+        }
+    }
+
+    public var showsLiveWords: Bool {
+        self == .silkNotch || self == .whisperBar
     }
 }
 

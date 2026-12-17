@@ -165,7 +165,7 @@ private struct SettingsView: View {
             }
             .padding(.horizontal, 24).padding(.vertical, 14)
         }
-        .frame(width: 560, height: 510)
+        .frame(width: 560, height: 590)
         .background(Color(nsColor: .windowBackgroundColor))
         .disabled(store.isBusy)
         .alert("Reset settings?", isPresented: $confirmReset) {
@@ -207,6 +207,12 @@ private struct SettingsView: View {
             }
             Section("Appearance") {
                 Toggle("Show recording indicator", isOn: store.binding(\.showHUD))
+                Picker("Indicator style", selection: store.binding(\.hudTheme)) {
+                    ForEach(HUDTheme.allCases, id: \.self) { theme in
+                        Text(theme.label).tag(theme)
+                    }
+                }
+                .disabled(!store.configuration.showHUD)
             }
         }
         .formStyle(.grouped)
@@ -294,7 +300,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
         store.configuration = configuration; store.error = nil; store.refreshPermissions(); store.refreshInputs()
         if window == nil {
             let host = NSHostingView(rootView: SettingsView(store: store))
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 510),
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 590),
                 styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
             window.title = "Whisper Settings"; window.isReleasedWhenClosed = false
             window.contentView = host; window.delegate = self; window.center()

@@ -12,5 +12,6 @@
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>LSUIElement</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>Whisper records your voice for local dictation. Audio is temporary and is not uploaded.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>Whisper optionally uses on-device speech recognition to display live preview words while you dictate.</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
