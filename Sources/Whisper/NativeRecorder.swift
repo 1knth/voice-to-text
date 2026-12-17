@@ -32,6 +32,7 @@ final class NativeRecorder {
     var onReady: (() -> Void)?
     var onFailure: ((Error) -> Void)?
     var onLimit: (() -> Void)?
+    var onConvertedBuffer: ((AVAudioPCMBuffer) -> Void)?
 
     deinit { if let ring { whisper_capture_destroy(ring) } }
 
@@ -206,7 +207,10 @@ final class NativeRecorder {
                 supplied = true; state.pointee = .haveData; return input
             }
             if let error { throw error }
-            if output.frameLength > 0 { try file.write(from: output) }
+            if output.frameLength > 0 {
+                try file.write(from: output)
+                onConvertedBuffer?(output)
+            }
             if status == .error { throw AppFailure("Microphone conversion failed.") }
             if status != .haveData { break }
         }

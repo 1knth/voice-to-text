@@ -5,6 +5,7 @@ import WhisperCore
 /// Explicit synthetic-audio test. Does not record a microphone or alter clipboard/focus.
 enum InferenceSmokeTest {
     static func run() {
+        defer { ParakeetEngine.shared.unloadSync() }
         var files: JobFiles?
         var directory: URL?
         let transcriber = Transcriber()

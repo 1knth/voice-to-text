@@ -104,6 +104,18 @@ final class DictationTests: XCTestCase {
         XCTAssertEqual(restored.keyCode, 5)
         XCTAssertEqual(restored.deliveryMode, .type)
         XCTAssertFalse(restored.preserveClipboard)
+        XCTAssertEqual(restored.hudTheme, .liquidPill)
+    }
+    func testHUDThemeRoundTrip() throws {
+        for theme in HUDTheme.allCases {
+            var config = Configuration()
+            config.hudTheme = theme
+            let restored = try JSONDecoder().decode(Configuration.self, from: JSONEncoder().encode(config))
+            XCTAssertEqual(restored.hudTheme, theme)
+        }
+        let removedTheme = Data(#"{"hudTheme":"silkNotch"}"#.utf8)
+        let fallback = try JSONDecoder().decode(Configuration.self, from: removedTheme)
+        XCTAssertEqual(fallback.hudTheme, .liquidPill)
     }
     func testDeliveryModeMapsToSettings() {
         var config = Configuration()
@@ -127,6 +139,20 @@ final class DictationTests: XCTestCase {
         XCTAssertEqual(Transcript.normalize(" hello\n world\t "), "hello world")
         XCTAssertNil(Transcript.normalize(" [BLANK_AUDIO] "))
         XCTAssertNil(Transcript.normalize(" \n "))
+    }
+    func testInferenceCLIArgumentsForWhisperAndParakeet() {
+        XCTAssertEqual(
+            InferenceCLI.arguments(cliPath: "/opt/homebrew/bin/whisper-cli", modelPath: "/models/tiny.bin",
+                                   audioPath: "/tmp/in.wav", outputPrefix: "/tmp/out"),
+            ["-m", "/models/tiny.bin", "-f", "/tmp/in.wav", "-l", "en", "-otxt", "-of", "/tmp/out", "-np", "-nt"]
+        )
+        XCTAssertEqual(
+            InferenceCLI.arguments(cliPath: "/opt/homebrew/bin/parakeet-cli", modelPath: "/models/parakeet.bin",
+                                   audioPath: "/tmp/in.wav", outputPrefix: "/tmp/out"),
+            ["-m", "/models/parakeet.bin", "-f", "/tmp/in.wav", "-otxt", "-of", "/tmp/out", "-np"]
+        )
+        XCTAssertTrue(InferenceCLI.isParakeet("/opt/homebrew/bin/parakeet-cli"))
+        XCTAssertFalse(InferenceCLI.isParakeet("/opt/homebrew/bin/whisper-cli"))
     }
     func testGlobalPasteDoesNotRequireAnAccessibleEditorOrOriginalFocus() {
         XCTAssertTrue(DeliveryPolicy.mayPaste(automatic: true, changed: true,

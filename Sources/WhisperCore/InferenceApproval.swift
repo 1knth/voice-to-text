@@ -48,7 +48,7 @@ public struct InferenceApproval: Codable {
             URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
         }
         guard resolved(cli) == resolved(cliPath), resolved(model) == resolved(modelPath) else {
-            throw ApprovalFailure("Only the approved whisper-cli and tiny.en model are enabled. Review new artifacts before changing them.")
+            throw ApprovalFailure("Only the approved transcription executable and model are enabled. Review new artifacts before changing them.")
         }
         guard artifacts.contains(where: { resolved($0.path) == resolved(cliPath) }),
               artifacts.contains(where: { resolved($0.path) == resolved(modelPath) }) else {

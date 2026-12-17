@@ -1,29 +1,39 @@
 # Whisper
 
-A small, early macOS menu-bar dictation app written in Swift. It captures speech through a configurable keyboard shortcut, transcribes it locally with `whisper-cli`, and copies the result or attempts to paste it into the focused app. It is a personal prototype, not a finished or broadly tested app.
+Local macOS menu-bar dictation app written in Swift, with zero Swift package dependencies. Hold a global shortcut to speak, see live captions or a minimal waveform HUD, and deliver the transcript directly into the focused app.
 
-## Run it locally
+- **Local engines:** warm in-process `libparakeet` (Metal GPU, live streaming words, 5-minute idle unload) or `whisper-cli` fallback
+- **Switchable HUD:** **Liquid Pill** (monochrome waveform) or **Whisper Bar** (adaptive light/dark bar with live words)
+- **Flexible delivery:** type directly via keystrokes (default), paste via clipboard, or copy only
+- **Hash-pinned artifacts:** verifies executable, model, and GGML backend SHA-256 checksums before loading
 
-### Requirements
+## Requirements
 
-- A Mac running macOS 13 or later, with Xcode Command Line Tools (including Swift and `xcrun`) and CMake. The Whisper engine and model are separate downloads; this repository does not include them, and inference runs locally without downloading anything.
+- macOS 13 or later (Apple Silicon recommended for Metal)
+- Xcode Command Line Tools (`swift`, `xcrun`) and CMake (or Homebrew `whisper-cpp`)
+- Separately downloaded engine binaries and model weights (not bundled in this repo)
 
-There are no Swift package dependencies. Build the app with:
+## Quick Start
 
 ```sh
+# Run core tests
+swift test --scratch-path .build
+
+# Build Whisper.app (uses artifacts/ApprovedInference.local.json when present)
 bash scripts/build-app.sh
 open dist/Whisper.app
 ```
 
-To run the core tests:
+## Local Engine & Models
 
-```sh
-swift test --scratch-path .build
-```
+Built against upstream [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (1.9+), which provides both Parakeet and Whisper binaries/libraries.
 
-### Get `whisper-cli` and the English model
+| Engine | Recommended model | Notes |
+| --- | --- | --- |
+| **Parakeet TDT 0.6B v3** *(recommended)* | `ggml-parakeet-tdt-0.6b-v3-q8_0.bin` or `q4_k` from [ggml-org/parakeet-GGUF](https://huggingface.co/ggml-org/parakeet-GGUF) | Loads `libparakeet` in-process on Metal, streams live words in Whisper Bar, auto-detects 25 languages, unloads after 5 min idle |
+| **Whisper (`whisper-cli`)** | `ggml-tiny.en.bin` (or any GGML Whisper model) | Runs as a subprocess per recording; English-only (`-l en`) |
 
-I use the upstream [whisper.cpp](https://github.com/ggml-org/whisper.cpp) project. Its documented CMake build produces `whisper-cli`, and its model download script provides the `tiny.en` model this app expects. On macOS, install Apple's Command Line Tools and CMake first (for example, install CMake from its official distribution or a package manager you trust), then run the upstream commands:
+Build from source (or install `whisper-cpp` via Homebrew):
 
 ```sh
 git clone https://github.com/ggml-org/whisper.cpp.git
@@ -33,26 +43,33 @@ cmake -B build
 cmake --build build -j --config Release
 ```
 
-The expected files are `whisper.cpp/build/bin/whisper-cli` and `whisper.cpp/models/ggml-tiny.en.bin`. Keep the checkout and build directory in place while using the app, or update the paths if you move them. See upstream's [build and model instructions](https://github.com/ggml-org/whisper.cpp#quick-start) for current details. Review the upstream source, build configuration, downloaded model provenance, and anything your package manager installs before building or running it; these commands fetch and build third-party code and model data. I have not independently tested this setup on other Macs.
+## Local Approval Manifest
 
-### Configure local inference
+The checked-in [Resources/ApprovedInference.json](Resources/ApprovedInference.json) is an unapproved template. To enable local inference:
 
-The checked-in `Resources/ApprovedInference.json` is an unapproved template, not a working machine configuration. Before dictation can run, review the inference executable, model, and every native library/backend they use. Fill in the template's schema-1 fields with `approvedForLocalTesting: true`, the absolute `cliPath` and `modelPath`, and an `artifacts` entry for each reviewed executable/model/library containing its absolute `path` and SHA-256 `sha256`. Include dependency `aliases` (each link's `path` and resolved target in `resolvesTo`) and `backendSearchDirectories` where needed. For example, `shasum -a 256 /absolute/path/to/file` prints a file's hash; it does not establish that the file is safe. Inspect the built executable's linked libraries and backend files, and pin all required files before approving. Save the reviewed configuration as `artifacts/ApprovedInference.local.json` (ignored by Git). The build prefers this local file over the unapproved template, so rebuilds retain the machine configuration. You can also set `WHISPER_INFERENCE_MANIFEST` to an explicit manifest path. Rebuild so the manifest is copied into the bundle:
+1. Review your engine binary, model file, linked dylibs (`otool -L`), and GGML backend `.so` files.
+2. Compute their SHA-256 digests (`shasum -a 256 /abs/path/to/file`).
+3. Save an approved schema-1 manifest to `artifacts/ApprovedInference.local.json` (gitignored), setting:
+   - `approvedForLocalTesting: true`
+   - `cliPath` and `modelPath` (absolute paths)
+   - `artifacts` (every reviewed executable, model, dylib, and backend `.so` with its SHA-256)
+   - `aliases` (symlink `path` → `resolvesTo`) and `backendSearchDirectories`
+4. Rebuild with `bash scripts/build-app.sh` (or pass `WHISPER_INFERENCE_MANIFEST=/path/to/manifest.json`).
 
-```sh
-bash scripts/build-app.sh
-```
+On launch, Whisper syncs its executable and model paths to the bundled manifest and verifies every hash before loading `libparakeet` or spawning a CLI process. Hash-pinning catches unexpected file changes; it is not a sandbox or security audit.
 
-In Settings, select those same executable and model paths. The app verifies the manifest and hashes before each inference; a missing approval, changed file, or unapproved backend blocks execution. Do not approve files you have not reviewed, and do not copy another machine's paths or approval blindly. This hash-pinning is not a sandbox or a complete security audit.
+## Usage & Permissions
 
-Grant Microphone permission to record and Accessibility permission for the global shortcut and paste behavior. Hold your configured shortcut (Option–D by default) to dictate; release it to finish recording. Only the selected shortcut is captured. Every shortcut follows the **After transcription** setting: type directly (the default), paste via clipboard, or copy to clipboard. Type directly sends the transcript as keystrokes to whichever app is focused when transcription finishes and never touches the clipboard; when secure input is active (password fields, Secure Keyboard Entry) it copies to the clipboard instead. Paste via clipboard places the transcript on the clipboard and sends Cmd+V. Existing saved delivery preferences are preserved. The app does not press Enter.
+Grant **Microphone** and **Accessibility** access in System Settings → Privacy & Security.
 
-Temporary audio and transcript files are stored in private per-user temporary job folders and removed after processing when possible. A crash can leave temporary files until a later cleanup; deletion is not secure erasure. The app is not self-contained: it relies on the separately configured inference files.
+- **Dictate:** hold `Option+D` (configurable in Settings) to record; release to finish. Press `Esc` while holding to cancel.
+- **HUD theme:** switch between **Liquid Pill** and **Whisper Bar** from the menu bar **HUD Theme** submenu or **Settings → General → Appearance**.
+- **Delivery mode** (**Settings → General → Delivery**):
+  - **Type directly** *(default)* — sends Unicode keystrokes to the focused app without touching the clipboard (falls back to copy during Secure Keyboard Entry).
+  - **Paste via clipboard** — copies the transcript and sends `Cmd+V` (optional plain-text clipboard restore).
+  - **Copy to clipboard** — copies only; never presses Enter in any mode.
 
-## What I've tested
+## Privacy & Status
 
-I've only used this on my own Mac. On this machine, I verified the arm64 build with Swift 6.1.2 on macOS 15.7.7, and the core tests have passed. I have not tested it on another Mac, on Intel, or across other macOS versions. Passing core tests and building the app do not establish that live microphone capture, permissions, focus handling, the visual interface, or automatic paste work reliably for other people; those need interactive testing.
-
-## Project status
-
-This is an early prototype. Do not use automatic delivery in sensitive destinations without testing it yourself. See the source and tests for implementation details.
+- Temporary audio and transcript files live in private per-user temp job directories (`0600`) and are removed after each job (not secure erasure; crashes can leave files until next startup cleanup).
+- Early personal prototype tested on macOS arm64 (Apple M2). Live microphone capture, focus handling, and automatic delivery have not been broadly tested across other Macs or macOS versions — test before relying on automatic delivery in sensitive destinations.
