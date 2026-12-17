@@ -92,8 +92,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         config.validate()
         if let url = Bundle.main.url(forResource: "ApprovedInference", withExtension: "json"),
            let approval = try? InferenceApproval.load(from: url), approval.approvedForLocalTesting {
-            if config.cliPath.isEmpty { config.cliPath = approval.cliPath }
-            if config.modelPath.isEmpty { config.modelPath = approval.modelPath }
+            config.cliPath = approval.cliPath
+            config.modelPath = approval.modelPath
         }
         if UserDefaults.standard.integer(forKey: "shortcutDefaultsVersion") < 1 {
             if config.keyCode == 49 && config.modifiers == 0xC0000 {

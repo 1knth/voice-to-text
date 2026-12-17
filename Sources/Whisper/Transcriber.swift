@@ -23,11 +23,12 @@ final class Transcriber {
         }
         guard FileManager.default.isExecutableFile(atPath: config.cliPath),
               !config.modelPath.isEmpty, FileManager.default.fileExists(atPath: config.modelPath) else {
-            throw AppFailure("Select a reviewed whisper-cli executable and model in Settings.")
+            throw AppFailure("Select a reviewed transcription executable and model in Settings.")
         }
         let task = Process(); task.executableURL = URL(fileURLWithPath: config.cliPath)
         let output = directory.appendingPathComponent("transcript")
-        task.arguments = ["-m", config.modelPath, "-f", audio.path, "-l", "en", "-otxt", "-of", output.path, "-np", "-nt"]
+        task.arguments = InferenceCLI.arguments(cliPath: config.cliPath, modelPath: config.modelPath,
+                                                audioPath: audio.path, outputPrefix: output.path)
         // Do not inherit credential-bearing environment or an arbitrary PATH.
         task.currentDirectoryURL = directory
         task.environment = ["PATH": "/usr/bin:/bin", "HOME": directory.path,
@@ -43,7 +44,7 @@ final class Transcriber {
                 if self.cancelled { completion(.failure(AppFailure("Cancelled."))); return }
                 if self.timedOut { completion(.failure(AppFailure("Transcription timed out."))); return }
                 guard task.terminationStatus == 0 else {
-                    completion(.failure(AppFailure("Whisper exited with status \(task.terminationStatus). Check approved tool/model compatibility."))); return
+                    completion(.failure(AppFailure("Transcription engine exited with status \(task.terminationStatus). Check approved tool/model compatibility."))); return
                 }
                 do {
                     let path = output.appendingPathExtension("txt")

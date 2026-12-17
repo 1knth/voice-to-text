@@ -103,6 +103,20 @@ public enum Transcript {
     }
 }
 
+public enum InferenceCLI {
+    public static func isParakeet(_ cliPath: String) -> Bool {
+        URL(fileURLWithPath: cliPath).lastPathComponent.lowercased().contains("parakeet")
+    }
+
+    public static func arguments(cliPath: String, modelPath: String,
+                                 audioPath: String, outputPrefix: String) -> [String] {
+        if isParakeet(cliPath) {
+            return ["-m", modelPath, "-f", audioPath, "-otxt", "-of", outputPrefix, "-np"]
+        }
+        return ["-m", modelPath, "-f", audioPath, "-l", "en", "-otxt", "-of", outputPrefix, "-np", "-nt"]
+    }
+}
+
 public enum HUDTheme: String, Codable, CaseIterable, Hashable {
     case liquidPill
     case silkNotch

@@ -137,6 +137,20 @@ final class DictationTests: XCTestCase {
         XCTAssertNil(Transcript.normalize(" [BLANK_AUDIO] "))
         XCTAssertNil(Transcript.normalize(" \n "))
     }
+    func testInferenceCLIArgumentsForWhisperAndParakeet() {
+        XCTAssertEqual(
+            InferenceCLI.arguments(cliPath: "/opt/homebrew/bin/whisper-cli", modelPath: "/models/tiny.bin",
+                                   audioPath: "/tmp/in.wav", outputPrefix: "/tmp/out"),
+            ["-m", "/models/tiny.bin", "-f", "/tmp/in.wav", "-l", "en", "-otxt", "-of", "/tmp/out", "-np", "-nt"]
+        )
+        XCTAssertEqual(
+            InferenceCLI.arguments(cliPath: "/opt/homebrew/bin/parakeet-cli", modelPath: "/models/parakeet.bin",
+                                   audioPath: "/tmp/in.wav", outputPrefix: "/tmp/out"),
+            ["-m", "/models/parakeet.bin", "-f", "/tmp/in.wav", "-otxt", "-of", "/tmp/out", "-np"]
+        )
+        XCTAssertTrue(InferenceCLI.isParakeet("/opt/homebrew/bin/parakeet-cli"))
+        XCTAssertFalse(InferenceCLI.isParakeet("/opt/homebrew/bin/whisper-cli"))
+    }
     func testGlobalPasteDoesNotRequireAnAccessibleEditorOrOriginalFocus() {
         XCTAssertTrue(DeliveryPolicy.mayPaste(automatic: true, changed: true,
             sameTarget: false, editable: false, terminal: false, bestEffort: false, global: true))

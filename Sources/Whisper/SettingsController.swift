@@ -245,7 +245,7 @@ private struct SettingsView: View {
             }
             Section {
                 LabeledContent("Processing", value: "On this Mac")
-                LabeledContent("Language", value: "English")
+                LabeledContent("Language", value: InferenceCLI.isParakeet(store.configuration.cliPath) ? "Auto (Parakeet)" : "English")
             }
         }
         .formStyle(.grouped)
@@ -253,7 +253,7 @@ private struct SettingsView: View {
     private var advanced: some View {
         Form {
             Section("Transcription") {
-                fileRow("Whisper executable", path: \.cliPath)
+                fileRow("Engine executable", path: \.cliPath)
                 fileRow("Model", path: \.modelPath)
                 Picker("Timeout", selection: store.binding(\.transcriptionTimeout)) {
                     ForEach([30.0, 60, 120, 180, 300], id: \.self) { seconds in
