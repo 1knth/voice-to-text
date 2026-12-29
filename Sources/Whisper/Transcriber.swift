@@ -13,7 +13,7 @@ final class Transcriber {
     func start(audio: URL, directory: URL, config: Configuration,
                completion: @escaping (Result<String?, Error>) -> Void) throws {
         cancelled = false; timedOut = false
-        if ParakeetEngine.shared.canHandle(config: config) {
+        if InProcessEngine.shared.canHandle(config: config) {
             inProcessRunning = true
             let timeout = DispatchWorkItem { [weak self] in
                 guard let self, self.inProcessRunning else { return }
@@ -23,7 +23,7 @@ final class Transcriber {
             }
             deadline = timeout
             DispatchQueue.main.asyncAfter(deadline: .now() + config.transcriptionTimeout, execute: timeout)
-            ParakeetEngine.shared.transcribeAudioFile(audio, config: config) { [weak self] result in
+            InProcessEngine.shared.transcribeAudioFile(audio, config: config) { [weak self] result in
                 guard let self else { return }
                 let wasRunning = self.inProcessRunning
                 self.deadline?.cancel(); self.deadline = nil; self.inProcessRunning = false
@@ -34,10 +34,7 @@ final class Transcriber {
             }
             return
         }
-        guard let manifest = Bundle.main.url(forResource: "ApprovedInference", withExtension: "json") else {
-            throw AppFailure("Local inference approval is missing. Use the built Whisper.app bundle.")
-        }
-        let approval = try InferenceApproval.load(from: manifest)
+        let approval = try InferenceApproval.bundled(for: config.engine)
         try approval.validate(cli: config.cliPath, model: config.modelPath, workingDirectory: directory)
         let recording = try AVAudioFile(forReading: audio)
         guard InferenceAudioPolicy.accepts(sampleRate: recording.processingFormat.sampleRate,

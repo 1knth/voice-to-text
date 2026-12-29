@@ -33,4 +33,9 @@ int whisper_parakeet_transcribe(WhisperParakeetHandle *handle,
                                 char *out_buf,
                                 size_t out_cap);
 void whisper_parakeet_close(WhisperParakeetHandle *handle);
+
+typedef struct WhisperCohereHandle WhisperCohereHandle;
+WhisperCohereHandle *whisper_cohere_open(const char *transcribe_lib_path, const char *model_path);
+const char *whisper_cohere_transcribe(WhisperCohereHandle *handle, const float *samples, int n_samples);
+void whisper_cohere_close(WhisperCohereHandle *handle);
 #endif

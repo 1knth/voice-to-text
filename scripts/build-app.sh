@@ -16,6 +16,11 @@ if [[ ! -f "$INFERENCE_MANIFEST" ]]; then
     INFERENCE_MANIFEST="$PWD/Resources/ApprovedInference.json"
 fi
 cp "$INFERENCE_MANIFEST" "$APP/Contents/Resources/ApprovedInference.json"
+COHERE_MANIFEST="${WHISPER_COHERE_MANIFEST:-$PWD/artifacts/ApprovedCohere.local.json}"
+rm -f "$APP/Contents/Resources/ApprovedCohere.json"
+if [[ -f "$COHERE_MANIFEST" ]]; then
+    cp "$COHERE_MANIFEST" "$APP/Contents/Resources/ApprovedCohere.json"
+fi
 /usr/bin/xcrun swiftc scripts/generate-icon.swift -o .build/generate-icon
 .build/generate-icon "$PWD/.build/Whisper.iconset"
 /usr/bin/iconutil -c icns .build/Whisper.iconset -o "$APP/Contents/Resources/Whisper.icns"

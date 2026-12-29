@@ -140,6 +140,17 @@ final class DictationTests: XCTestCase {
         XCTAssertNil(Transcript.normalize(" [BLANK_AUDIO] "))
         XCTAssertNil(Transcript.normalize(" \n "))
     }
+    func testSelectedEngineSurvivesSavingAndFallsBackWhenUnknown() throws {
+        var configuration = Configuration()
+        XCTAssertEqual(configuration.engine, .standard)
+        configuration.engine = .cohereNano
+        let saved = try JSONEncoder().encode(configuration)
+        XCTAssertEqual(try JSONDecoder().decode(Configuration.self, from: saved).engine, .cohereNano)
+        let unknown = Data(#"{"engine":"retired","cliPath":"/kept"}"#.utf8)
+        let decoded = try JSONDecoder().decode(Configuration.self, from: unknown)
+        XCTAssertEqual(decoded.engine, .standard)
+        XCTAssertEqual(decoded.cliPath, "/kept")
+    }
     func testInferenceCLIArgumentsForWhisperAndParakeet() {
         XCTAssertEqual(
             InferenceCLI.arguments(cliPath: "/opt/homebrew/bin/whisper-cli", modelPath: "/models/tiny.bin",
