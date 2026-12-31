@@ -65,7 +65,7 @@ The checked-in [Resources/ApprovedInference.json](Resources/ApprovedInference.js
 
 The first load after each build can take around 20 seconds while macOS compiles the engine's Metal shaders.
 
-On launch, Whisper syncs its executable and model paths to the bundled manifest and verifies every hash before loading `libparakeet` or `libtranscribe`, or spawning a CLI process. Hash-pinning catches unexpected file changes; it is not a sandbox or security audit.
+On launch, Whisper syncs its executable and model paths to the bundled manifest and verifies every hash before loading `libparakeet` or `libtranscribe`, or spawning a CLI process. While the app stays open, a file is hashed again only if it changed on disk. Hash-pinning catches unexpected file changes; it is not a sandbox or security audit.
 
 ## Usage & Permissions
 

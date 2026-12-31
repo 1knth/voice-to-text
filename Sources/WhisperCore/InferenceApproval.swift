@@ -1,10 +1,41 @@
 import Foundation
 import CryptoKit
+import Darwin
 
 public struct ApprovalFailure: LocalizedError {
     public let message: String
     public var errorDescription: String? { message }
     public init(_ message: String) { self.message = message }
+}
+
+private struct FileVersion: Equatable {
+    let device: dev_t
+    let inode: ino_t
+    let size: off_t
+    let changedSeconds: Int
+    let changedNanoseconds: Int
+
+    init(path: String) throws {
+        var info = stat()
+        guard stat(path, &info) == 0 else { throw ApprovalFailure("Approved file is missing: \(path).") }
+        device = info.st_dev; inode = info.st_ino; size = info.st_size
+        changedSeconds = info.st_ctimespec.tv_sec; changedNanoseconds = info.st_ctimespec.tv_nsec
+    }
+}
+
+private final class DigestCache {
+    static let shared = DigestCache()
+    private let lock = NSLock()
+    private var entries: [String: (version: FileVersion, digest: String)] = [:]
+
+    func digest(path: String) throws -> String {
+        lock.lock(); defer { lock.unlock() }
+        let version = try FileVersion(path: path)
+        if let entry = entries[path], entry.version == version { return entry.digest }
+        let digest = try InferenceApproval.digest(URL(fileURLWithPath: path))
+        entries[path] = (version, digest)
+        return digest
+    }
 }
 
 /// Pins the local artifacts approved for testing; not a malware scanner or sandbox.
@@ -58,7 +89,7 @@ public struct InferenceApproval: Codable {
             throw ApprovalFailure("Dependency link changed: \(alias.path). Re-review required.")
         }
         for artifact in artifacts {
-            guard try Self.digest(URL(fileURLWithPath: artifact.path)) == artifact.sha256 else {
+            guard try DigestCache.shared.digest(path: artifact.path) == artifact.sha256 else {
                 throw ApprovalFailure("Dependency checksum changed: \(artifact.path). Re-review required.")
             }
         }

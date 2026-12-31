@@ -27,8 +27,8 @@ struct parakeet_full_params {
     void *u3;
     void *c4;
     void *u4;
-    void *c5;
-    void *u5;
+    bool (*abort_callback)(void *user_data);
+    void *abort_callback_user_data;
 };
 
 typedef void (*ggml_log_cb)(int level, const char *text, void *user_data);
@@ -134,6 +134,7 @@ int whisper_parakeet_transcribe(WhisperParakeetHandle *handle,
                                 const float *samples,
                                 int n_samples,
                                 int n_threads,
+                                bool is_live_caption,
                                 char *out_buf,
                                 size_t out_cap) {
     if (!handle || !handle->ctx || !samples || n_samples <= 0 || !out_buf || out_cap == 0) {
@@ -141,6 +142,7 @@ int whisper_parakeet_transcribe(WhisperParakeetHandle *handle,
     }
     struct parakeet_full_params fp = handle->default_full(0);
     fp.n_threads = n_threads > 0 ? n_threads : 4;
+    if (is_live_caption) fp.abort_callback = whisper_live_captions_should_abort;
     if (handle->full(handle->ctx, fp, samples, n_samples) != 0) {
         return -1;
     }

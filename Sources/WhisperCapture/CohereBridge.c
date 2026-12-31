@@ -30,6 +30,7 @@ typedef void (*tc_log_set_fn)(void (*callback)(int, const char *, void *), void 
 typedef int (*tc_open_fn)(const char *, const void *, const void *, struct transcribe_session **);
 typedef void (*tc_run_params_init_fn)(struct transcribe_run_params *);
 typedef int (*tc_run_fn)(struct transcribe_session *, const float *, int, const struct transcribe_run_params *);
+typedef void (*tc_set_abort_fn)(struct transcribe_session *, bool (*callback)(void *), void *user_data);
 typedef const char *(*tc_full_text_fn)(const struct transcribe_session *);
 typedef void (*tc_session_free_fn)(struct transcribe_session *);
 
@@ -37,6 +38,7 @@ struct WhisperCohereHandle {
     struct transcribe_session *session;
     struct transcribe_run_params params;
     tc_run_fn run;
+    tc_set_abort_fn set_abort;
     tc_full_text_fn full_text;
     tc_session_free_fn free_session;
 };
@@ -49,10 +51,12 @@ WhisperCohereHandle *whisper_cohere_open(const char *transcribe_lib_path, const 
     tc_open_fn open_session = (tc_open_fn)dlsym(library, "transcribe_open");
     tc_run_params_init_fn params_init = (tc_run_params_init_fn)dlsym(library, "transcribe_run_params_init");
     tc_run_fn run = (tc_run_fn)dlsym(library, "transcribe_run");
+    tc_set_abort_fn set_abort = (tc_set_abort_fn)dlsym(library, "transcribe_set_abort_callback");
     tc_full_text_fn full_text = (tc_full_text_fn)dlsym(library, "transcribe_full_text");
     tc_session_free_fn free_session = (tc_session_free_fn)dlsym(library, "transcribe_session_free");
     size_t (*struct_size)(int) = (size_t (*)(int))dlsym(library, "transcribe_abi_struct_size");
-    if (!log_set || !open_session || !params_init || !run || !full_text || !free_session || !struct_size) {
+    if (!log_set || !open_session || !params_init || !run || !set_abort || !full_text ||
+        !free_session || !struct_size) {
         return NULL;
     }
     if (struct_size(TRANSCRIBE_ABI_RUN_PARAMS) != sizeof(struct transcribe_run_params)) return NULL;
@@ -68,6 +72,7 @@ WhisperCohereHandle *whisper_cohere_open(const char *transcribe_lib_path, const 
     }
     handle->session = session;
     handle->run = run;
+    handle->set_abort = set_abort;
     handle->full_text = full_text;
     handle->free_session = free_session;
     params_init(&handle->params);
@@ -77,7 +82,9 @@ WhisperCohereHandle *whisper_cohere_open(const char *transcribe_lib_path, const 
     return handle;
 }
 
-const char *whisper_cohere_transcribe(WhisperCohereHandle *handle, const float *samples, int n_samples) {
+const char *whisper_cohere_transcribe(WhisperCohereHandle *handle, const float *samples, int n_samples,
+                                      bool is_live_caption) {
+    handle->set_abort(handle->session, is_live_caption ? whisper_live_captions_should_abort : NULL, NULL);
     if (handle->run(handle->session, samples, n_samples, &handle->params) != TRANSCRIBE_OK) return NULL;
     return handle->full_text(handle->session);
 }

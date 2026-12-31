@@ -5,6 +5,16 @@
 #include <math.h>
 
 static _Atomic(uint32_t) latest_level_bits;
+static _Atomic(bool) live_captions_active;
+
+void whisper_live_captions_set_active(bool active) {
+    atomic_store(&live_captions_active, active);
+}
+
+bool whisper_live_captions_should_abort(void *user_data) {
+    (void)user_data;
+    return !atomic_load(&live_captions_active);
+}
 
 int whisper_level_is_lock_free(void) {
     return atomic_is_lock_free(&latest_level_bits);

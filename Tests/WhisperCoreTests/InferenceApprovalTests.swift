@@ -19,6 +19,16 @@ final class InferenceApprovalTests: XCTestCase {
         try Data("changed".utf8).write(to: URL(fileURLWithPath: approval.cliPath))
         XCTAssertThrowsError(try approval.validate(cli: approval.cliPath, model: approval.modelPath, workingDirectory: root))
     }
+    func testChangeIsCaughtAfterApprovalEvenWithTheSameSizeAndDate() throws {
+        let (root, approval) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        try approval.validate(cli: approval.cliPath, model: approval.modelPath, workingDirectory: root)
+        let model = URL(fileURLWithPath: approval.modelPath)
+        let date = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: model.path)[.modificationDate] as? Date)
+        var changed = try Data(contentsOf: model); changed[0] ^= 1
+        try changed.write(to: model)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: model.path)
+        XCTAssertThrowsError(try approval.validate(cli: approval.cliPath, model: approval.modelPath, workingDirectory: root))
+    }
     func testUnknownBackendBlocked() throws {
         let (root, approval) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
         try Data().write(to: root.appendingPathComponent("libggml-cpu-unapproved.so"))
