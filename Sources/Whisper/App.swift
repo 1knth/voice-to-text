@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import ApplicationServices
 import Darwin
+import WhisperCapture
 import WhisperCore
 
 private enum StartupDiagnostics {
@@ -87,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var jobConfig = Configuration()
     private var gate = JobGate()
     private var recorder: NativeRecorder?
+    private var nextRecorder: NativeRecorder?
     private var recorderStopping = false
     private var transcriber: Transcriber?
     private var directory: URL?
@@ -136,6 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         TargetSnapshot.prepareAccessibility()
         hud.setTheme(config.hudTheme)
         InProcessEngine.shared.warmUp(config: config)
+        prepareNextRecorder()
         buildMenu(); bindShortcut()
         hotkey.onPress = { [weak self] action in self?.start(action: action) }
         hotkey.onRelease = { [weak self] in self?.stop() }
@@ -183,6 +186,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 InProcessEngine.shared.unload()
             })
         }
+        observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.prepareNextRecorder()
+        })
         observers.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
             object: nil, queue: .main) { _ in
                 TargetSnapshot.prepareAccessibility()
@@ -317,7 +323,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let jobFiles else { throw AppFailure("Private temporary storage unavailable.") }
             let dir = try jobFiles.create()
             directory = dir
-            let recorder = NativeRecorder(); self.recorder = recorder
+            let recorder = nextRecorder ?? NativeRecorder()
+            nextRecorder = nil; self.recorder = recorder
             recorder.onReady = { [weak self] in
                 guard let self, self.gate.advance(job, to: .recording) else { return }
                 self.startupMeasurement?.mark("first-audio-callback")
@@ -334,6 +341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             InProcessEngine.shared.warmUp(config: jobConfig)
             if jobConfig.showHUD && jobConfig.hudTheme.showsLiveWords && InProcessEngine.shared.canHandle(config: jobConfig) {
                 stopLiveStream()
+                whisper_live_captions_set_active(true)
                 recorder.onConvertedBuffer = { [weak self] buffer in
                     self?.liveSamples.append(buffer)
                 }
@@ -395,7 +403,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 case .success(let text?):
                     self.lastTranscript = text
                     guard self.gate.advance(job, to: .delivering) else { return }
-                    self.refresh(); self.deliverWhenModifiersReleased(text, job: job, attempts: 30)
+                    self.refresh(); self.deliverWhenModifiersReleased(text, job: job, attempts: 300)
                 }
             }
         } catch { self.transcriber = nil; finish(message: error.localizedDescription) }
@@ -405,7 +413,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard gate.owns(job), !cancelling else { return }
         let held = CGEventSource.flagsState(.combinedSessionState).intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
         if jobConfig.automaticPaste && !held.isEmpty && attempts > 0 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in
                 self?.deliverWhenModifiersReleased(text, job: job, attempts: attempts - 1)
             }
             return
@@ -424,7 +432,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let snapshot = liveSamples.snapshot(minTotal: 6_400, minDeltaFrom: lastPartialSampleCount) else { return }
         livePartialInFlight = true
         lastPartialSampleCount = snapshot.count
-        InProcessEngine.shared.transcribeSamples(snapshot, config: jobConfig) { [weak self] result in
+        InProcessEngine.shared.transcribeLiveCaption(snapshot, config: jobConfig) { [weak self] result in
             guard let self else { return }
             self.livePartialInFlight = false
             guard self.gate.owns(job), self.gate.phase == .recording else { return }
@@ -435,6 +443,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func stopLiveStream() {
+        whisper_live_captions_set_active(false)
         liveTimer?.invalidate()
         liveTimer = nil
         livePartialInFlight = false
@@ -475,7 +484,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hud.complete(transcript: completedTranscript, enabled: jobConfig.showHUD, theme: jobConfig.hudTheme)
         }
         feedback(result); refresh()
-        if quitting { NSApp.reply(toApplicationShouldTerminate: true) }
+        if quitting { NSApp.reply(toApplicationShouldTerminate: true) } else { prepareNextRecorder() }
+    }
+    private func prepareNextRecorder() {
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
+        let recorder = NativeRecorder()
+        recorder.connectAsync(inputUID: config.inputDeviceUID)
+        nextRecorder = recorder
     }
 
     @objc private func cancelAction() { cancel() }

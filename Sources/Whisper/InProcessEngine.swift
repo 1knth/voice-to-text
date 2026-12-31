@@ -31,14 +31,15 @@ private enum LoadedModel {
     case parakeet(OpaquePointer)
     case cohere(OpaquePointer)
 
-    func transcribe(_ samples: [Float]) -> String? {
+    func transcribe(_ samples: [Float], isLiveCaption: Bool) -> String? {
         switch self {
         case .parakeet(let handle):
             var buffer = [CChar](repeating: 0, count: 65_536)
-            let written = whisper_parakeet_transcribe(handle, samples, Int32(samples.count), 4, &buffer, buffer.count)
+            let written = whisper_parakeet_transcribe(handle, samples, Int32(samples.count), 4, isLiveCaption,
+                                                      &buffer, buffer.count)
             return written >= 0 ? String(cString: buffer) : nil
         case .cohere(let handle):
-            return whisper_cohere_transcribe(handle, samples, Int32(samples.count)).map { String(cString: $0) }
+            return whisper_cohere_transcribe(handle, samples, Int32(samples.count), isLiveCaption).map { String(cString: $0) }
         }
     }
 
@@ -77,11 +78,11 @@ final class InProcessEngine {
         }
     }
 
-    func transcribeSamples(_ samples: [Float], config: Configuration,
-                           completion: @escaping (Result<String?, Error>) -> Void) {
+    func transcribeLiveCaption(_ samples: [Float], config: Configuration,
+                               completion: @escaping (Result<String?, Error>) -> Void) {
         queue.async { [self] in
             let result = Result<String?, Error> {
-                try runSamples(samples, config: config)
+                try runSamples(samples, config: config, isLiveCaption: true)
             }
             scheduleIdleUnload()
             DispatchQueue.main.async { completion(result) }
@@ -107,7 +108,7 @@ final class InProcessEngine {
                     throw AppFailure("Captured audio buffer unavailable.")
                 }
                 let samples = Array(UnsafeBufferPointer(start: ptr, count: Int(buffer.frameLength)))
-                return try runSamples(samples, config: config)
+                return try runSamples(samples, config: config, isLiveCaption: false)
             }
             scheduleIdleUnload()
             DispatchQueue.main.async { completion(result) }
@@ -130,10 +131,10 @@ final class InProcessEngine {
         }
     }
 
-    private func runSamples(_ samples: [Float], config: Configuration) throws -> String? {
+    private func runSamples(_ samples: [Float], config: Configuration, isLiveCaption: Bool) throws -> String? {
         let isMuted = samples.allSatisfy { $0 == 0 }
         guard !isMuted else { return nil }
-        guard let text = try ensureLoaded(config: config).transcribe(samples) else {
+        guard let text = try ensureLoaded(config: config).transcribe(samples, isLiveCaption: isLiveCaption) else {
             throw AppFailure("Local transcription failed.")
         }
         return Transcript.normalize(text)

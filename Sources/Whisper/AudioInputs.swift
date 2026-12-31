@@ -45,6 +45,14 @@ struct AudioInput: Hashable {
         return device
     }
 
+    static func sampleRate(_ id: AudioObjectID) -> Double {
+        var address = address(kAudioDevicePropertyNominalSampleRate)
+        var rate = 0.0
+        var size = UInt32(MemoryLayout<Double>.size)
+        AudioObjectGetPropertyData(id, &address, 0, nil, &size, &rate)
+        return rate
+    }
+
     private static func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
                                    mElement: kAudioObjectPropertyElementMain)

@@ -1,5 +1,6 @@
 #ifndef WHISPER_CAPTURE_H
 #define WHISPER_CAPTURE_H
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -20,6 +21,9 @@ float whisper_level_load(void);
 // Frame-rate-independent asymmetric response, with long pauses capped at 50 ms.
 double whisper_level_step(double current, double target, double delta);
 
+void whisper_live_captions_set_active(bool active);
+bool whisper_live_captions_should_abort(void *user_data);
+
 typedef struct WhisperParakeetHandle WhisperParakeetHandle;
 WhisperParakeetHandle *whisper_parakeet_open(const char *ggml_lib_path,
                                              const char *ggml_base_lib_path,
@@ -30,12 +34,14 @@ int whisper_parakeet_transcribe(WhisperParakeetHandle *handle,
                                 const float *samples,
                                 int n_samples,
                                 int n_threads,
+                                bool is_live_caption,
                                 char *out_buf,
                                 size_t out_cap);
 void whisper_parakeet_close(WhisperParakeetHandle *handle);
 
 typedef struct WhisperCohereHandle WhisperCohereHandle;
 WhisperCohereHandle *whisper_cohere_open(const char *transcribe_lib_path, const char *model_path);
-const char *whisper_cohere_transcribe(WhisperCohereHandle *handle, const float *samples, int n_samples);
+const char *whisper_cohere_transcribe(WhisperCohereHandle *handle, const float *samples, int n_samples,
+                                      bool is_live_caption);
 void whisper_cohere_close(WhisperCohereHandle *handle);
 #endif

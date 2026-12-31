@@ -12,7 +12,14 @@ struct AppFailure: LocalizedError {
 
 /// Preallocated bounded capture pool; conversion and disk writes happen on a worker.
 final class NativeRecorder {
-    private let engine = AVAudioEngine()
+    private static let slotCount = 128
+    private static let slotFrames: AVAudioFrameCount = 1024
+    private struct ConnectedInput: Equatable {
+        let device: AudioObjectID
+        let sampleRate: Double
+    }
+    private var engine = AVAudioEngine()
+    private var connectedInput: ConnectedInput?
     private let worker = DispatchQueue(label: "Whisper.audio-writer", qos: .userInitiated)
     private let lifecycle = SerialLifecycleQueue(label: "Whisper.audio-lifecycle")
     private var slots: [AVAudioPCMBuffer] = []
@@ -21,7 +28,6 @@ final class NativeRecorder {
     private var converter: AVAudioConverter?
     private var file: AVAudioFile?
     private var outputFormat: AVAudioFormat?
-    private var tapInstalled = false
     private var reportedReady = false
     private var captureFault = false
     private var writerError: Error?
@@ -35,6 +41,10 @@ final class NativeRecorder {
     var onConvertedBuffer: ((AVAudioPCMBuffer) -> Void)?
 
     deinit { if let ring { whisper_capture_destroy(ring) } }
+
+    func connectAsync(inputUID: String) {
+        lifecycle.submit { [weak self] in try? self?.connect(inputUID: inputUID) }
+    }
 
     /// Serialize blocking engine setup away from the main thread. Stop requests use
     /// the same queue, so a release during setup cannot race engine startup.
@@ -59,14 +69,8 @@ final class NativeRecorder {
     }
 
     func start(url: URL, durationLimit: TimeInterval, inputUID: String) throws {
-        let node = engine.inputNode
-        try bindInput(node, uid: inputUID)
-        try prepare(url: url, format: node.outputFormat(forBus: 0), durationLimit: durationLimit)
-        node.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
-            self?.capture(buffer)
-        }
-        tapInstalled = true
-        engine.prepare()
+        try connect(inputUID: inputUID)
+        try prepare(url: url, format: engine.inputNode.outputFormat(forBus: 0), durationLimit: durationLimit)
         do { try engine.start() } catch { _ = stop(); throw error }
         configurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
@@ -77,13 +81,35 @@ final class NativeRecorder {
             }
     }
 
+    private func connect(inputUID: String) throws {
+        guard let device = AudioInput.deviceID(uid: inputUID) else {
+            throw AppFailure("No microphone selected. Choose one in Whisper Settings → Audio.")
+        }
+        let input = ConnectedInput(device: device, sampleRate: AudioInput.sampleRate(device))
+        if connectedInput == input { return }
+        engine = AVAudioEngine()
+        connectedInput = nil
+        let node = engine.inputNode
+        try bindInput(node, to: device)
+        let format = node.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            throw AppFailure("Unsupported microphone format. Try the system default microphone.")
+        }
+        let sink = AVAudioSinkNode { [weak self] _, frames, buffers in
+            self?.capture(buffers, frameCount: Int(frames))
+            return noErr
+        }
+        engine.attach(sink)
+        engine.connect(node, to: sink, format: format)
+        engine.prepare()
+        connectedInput = input
+    }
+
     /// Left unbound, macOS AVAudioEngine runs input through an aggregate with the
     /// default output device. When that output cannot clock with the mic (for
     /// example HDMI display audio), start stalls for ~10 s and then fails.
-    private func bindInput(_ node: AVAudioInputNode, uid: String) throws {
-        guard var device = AudioInput.deviceID(uid: uid) else {
-            throw AppFailure("No microphone selected. Choose one in Whisper Settings → Audio.")
-        }
+    private func bindInput(_ node: AVAudioInputNode, to device: AudioObjectID) throws {
+        var device = device
         guard let unit = node.audioUnit,
               AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global,
                                    0, &device, UInt32(MemoryLayout<AudioObjectID>.size)) == noErr else {
@@ -107,13 +133,13 @@ final class NativeRecorder {
         self.converter = converter; outputFormat = output
         file = try AVAudioFile(forWriting: url, settings: output.settings)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        slots = try (0..<32).map { _ in
-            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096) else {
+        slots = try (0..<Self.slotCount).map { _ in
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: Self.slotFrames) else {
                 throw AppFailure("Could not allocate capture buffers.")
             }
             return buffer
         }
-        guard let ring = whisper_capture_create(32) else {
+        guard let ring = whisper_capture_create(UInt32(Self.slotCount)) else {
             throw AppFailure("Could not allocate a lock-free audio queue.")
         }
         self.ring = ring
@@ -126,17 +152,13 @@ final class NativeRecorder {
         timer.resume(); self.timer = timer
     }
 
-    private func capture(_ buffer: AVAudioPCMBuffer) {
-        guard !captureFault, !reachedLimit, let ring, buffer.frameLength > 0 else { return }
-        guard let src = buffer.floatChannelData, !buffer.format.isInterleaved,
-              buffer.format.commonFormat == .pcmFormatFloat32,
-              buffer.format.channelCount == slots[0].format.channelCount,
-              buffer.format.sampleRate == slots[0].format.sampleRate else {
+    private func capture(_ bufferList: UnsafePointer<AudioBufferList>, frameCount: Int) {
+        guard !captureFault, !reachedLimit, let ring, frameCount > 0 else { return }
+        let channels = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: bufferList))
+        guard channels.count == Int(slots[0].format.channelCount) else {
             captureFailure("Microphone audio format changed during recording."); return
         }
-        // AVAudioEngine's requested tap size is a hint, not a maximum. Split
-        // larger hardware callbacks across fixed preallocated slots without loss.
-        let frames = min(Int(buffer.frameLength), max(0, frameBudget - capturedFrames))
+        let frames = min(frameCount, max(0, frameBudget - capturedFrames))
         var offset = 0
         while offset < frames {
             let index = whisper_capture_begin_write(ring)
@@ -150,8 +172,9 @@ final class NativeRecorder {
             let count = min(Int(slot.frameCapacity), frames - offset)
             slot.frameLength = AVAudioFrameCount(count)
             var peak: Float = 0
-            for channel in 0..<Int(buffer.format.channelCount) {
-                let source = src[channel].advanced(by: offset)
+            for channel in 0..<channels.count {
+                guard let samples = channels[channel].mData?.assumingMemoryBound(to: Float.self) else { continue }
+                let source = samples.advanced(by: offset)
                 memcpy(dst[channel], source, count * MemoryLayout<Float>.size)
                 // Sample a bounded subset while copying; never scan the whole tap buffer twice.
                 stride(from: 0, to: count, by: 16).forEach { peak = max(peak, abs(source[$0])) }
@@ -243,7 +266,7 @@ final class NativeRecorder {
                         data[channel][frame] = Float(0.15 * sin(2 * .pi * 440 * Double(sourceFrames + frame) / rate))
                     }
                 }
-                recorder.capture(input)
+                recorder.capture(input.audioBufferList, frameCount: count)
                 sourceFrames += count
                 // Keep synthetic production paced to the real writer; wall-clock
                 // input is intentionally accelerated rather than a microphone test.
@@ -301,6 +324,7 @@ final class NativeRecorder {
         var ready: Date?, failure: Error?
         recorder.onReady = { ready = Date() }
         recorder.onFailure = { failure = $0 }
+        try recorder.connect(inputUID: config.inputDeviceUID)
         let began = Date()
         try recorder.start(url: url, durationLimit: 60, inputUID: config.inputDeviceUID)
         print(String(format: "Engine started in %.2f s.", Date().timeIntervalSince(began)))
@@ -326,7 +350,6 @@ final class NativeRecorder {
     @discardableResult func stop() -> Error? {
         if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
         configurationObserver = nil
-        if tapInstalled { engine.inputNode.removeTap(onBus: 0); tapInstalled = false }
         engine.stop(); timer?.cancel(); timer = nil
         worker.sync {
             drain()
