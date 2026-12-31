@@ -44,6 +44,7 @@ public struct JobGate {
 }
 
 public struct Configuration: Codable {
+    public var engine: InferenceEngine = .standard
     public var cliPath = ""
     public var modelPath = ""
     public var automaticPaste = true
@@ -67,6 +68,7 @@ public struct Configuration: Codable {
             try c.decodeIfPresent(T.self, forKey: key) ?? fallback
         }
         let d = Configuration()
+        engine = (try? c.decodeIfPresent(InferenceEngine.self, forKey: .engine)) ?? d.engine
         cliPath = try value(.cliPath, d.cliPath)
         modelPath = try value(.modelPath, d.modelPath)
         automaticPaste = try value(.automaticPaste, d.automaticPaste)
@@ -100,6 +102,18 @@ public enum Transcript {
         let text = raw.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         guard !text.isEmpty, !["[BLANK_AUDIO]", "[NO_SPEECH]"].contains(text.uppercased()) else { return nil }
         return text
+    }
+}
+
+public enum InferenceEngine: String, Codable, CaseIterable, Hashable {
+    case standard
+    case cohereNano
+
+    public var manifestName: String {
+        switch self {
+        case .standard: return "ApprovedInference"
+        case .cohereNano: return "ApprovedCohere"
+        }
     }
 }
 

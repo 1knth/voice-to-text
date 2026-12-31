@@ -3,18 +3,65 @@ import Foundation
 import WhisperCapture
 import WhisperCore
 
-final class ParakeetEngine {
-    static let shared = ParakeetEngine()
+extension InferenceApproval {
+    static func bundled(for engine: InferenceEngine) throws -> InferenceApproval {
+        guard let manifest = Bundle.main.url(forResource: engine.manifestName, withExtension: "json") else {
+            throw AppFailure("Local inference approval is missing. Use the built Whisper.app bundle.")
+        }
+        return try load(from: manifest)
+    }
+}
 
-    private let queue = DispatchQueue(label: "local.whisper.parakeet", qos: .userInitiated)
-    private var handle: OpaquePointer?
+extension InferenceEngine {
+    static var approved: [InferenceEngine] {
+        allCases.filter { (try? InferenceApproval.bundled(for: $0))?.approvedForLocalTesting == true }
+    }
+}
+
+extension Configuration {
+    mutating func select(_ engine: InferenceEngine) {
+        self.engine = engine
+        guard let approval = try? InferenceApproval.bundled(for: engine), approval.approvedForLocalTesting else { return }
+        cliPath = approval.cliPath
+        modelPath = approval.modelPath
+    }
+}
+
+private enum LoadedModel {
+    case parakeet(OpaquePointer)
+    case cohere(OpaquePointer)
+
+    func transcribe(_ samples: [Float]) -> String? {
+        switch self {
+        case .parakeet(let handle):
+            var buffer = [CChar](repeating: 0, count: 65_536)
+            let written = whisper_parakeet_transcribe(handle, samples, Int32(samples.count), 4, &buffer, buffer.count)
+            return written >= 0 ? String(cString: buffer) : nil
+        case .cohere(let handle):
+            return whisper_cohere_transcribe(handle, samples, Int32(samples.count)).map { String(cString: $0) }
+        }
+    }
+
+    func close() {
+        switch self {
+        case .parakeet(let handle): whisper_parakeet_close(handle)
+        case .cohere(let handle): whisper_cohere_close(handle)
+        }
+    }
+}
+
+final class InProcessEngine {
+    static let shared = InProcessEngine()
+
+    private let queue = DispatchQueue(label: "local.whisper.inference", qos: .userInitiated)
+    private var model: LoadedModel?
     private var loadedModelPath: String?
     private var loadedCLIPath: String?
     private var idleUnload: DispatchWorkItem?
     private static let idleInterval: TimeInterval = 300
 
     func warmUp(config: Configuration) {
-        guard InferenceCLI.isParakeet(config.cliPath) else { return }
+        guard canHandle(config: config) else { return }
         queue.async { [self] in
             _ = try? ensureLoaded(config: config)
             scheduleIdleUnload()
@@ -22,11 +69,12 @@ final class ParakeetEngine {
     }
 
     func canHandle(config: Configuration) -> Bool {
-        guard InferenceCLI.isParakeet(config.cliPath),
-              let manifest = Bundle.main.url(forResource: "ApprovedInference", withExtension: "json"),
-              let approval = try? InferenceApproval.load(from: manifest),
+        guard let approval = try? InferenceApproval.bundled(for: config.engine),
               approval.approvedForLocalTesting else { return false }
-        return resolveLibraries(from: approval) != nil
+        switch config.engine {
+        case .cohereNano: return true
+        case .standard: return InferenceCLI.isParakeet(config.cliPath) && resolveLibraries(from: approval) != nil
+        }
     }
 
     func transcribeSamples(_ samples: [Float], config: Configuration,
@@ -70,7 +118,7 @@ final class ParakeetEngine {
         queue.async { [self] in
             idleUnload?.cancel()
             idleUnload = nil
-            closeHandle()
+            closeModel()
         }
     }
 
@@ -78,48 +126,52 @@ final class ParakeetEngine {
         queue.sync {
             idleUnload?.cancel()
             idleUnload = nil
-            closeHandle()
+            closeModel()
         }
     }
 
     private func runSamples(_ samples: [Float], config: Configuration) throws -> String? {
-        guard !samples.isEmpty else { return nil }
-        let handle = try ensureLoaded(config: config)
-        var buffer = [CChar](repeating: 0, count: 65_536)
-        let written = samples.withUnsafeBufferPointer { ptr -> Int32 in
-            guard let base = ptr.baseAddress else { return -1 }
-            return whisper_parakeet_transcribe(handle, base, Int32(ptr.count), 4, &buffer, buffer.count)
+        let isMuted = samples.allSatisfy { $0 == 0 }
+        guard !isMuted else { return nil }
+        guard let text = try ensureLoaded(config: config).transcribe(samples) else {
+            throw AppFailure("Local transcription failed.")
         }
-        guard written >= 0 else {
-            throw AppFailure("Parakeet transcription failed.")
-        }
-        return Transcript.normalize(String(cString: buffer))
+        return Transcript.normalize(text)
     }
 
-    private func ensureLoaded(config: Configuration) throws -> OpaquePointer {
-        if let handle, loadedCLIPath == config.cliPath, loadedModelPath == config.modelPath {
-            return handle
+    private func ensureLoaded(config: Configuration) throws -> LoadedModel {
+        if let model, loadedCLIPath == config.cliPath, loadedModelPath == config.modelPath {
+            return model
         }
-        closeHandle()
+        closeModel()
 
-        guard let manifest = Bundle.main.url(forResource: "ApprovedInference", withExtension: "json") else {
-            throw AppFailure("Local inference approval is missing. Use the built Whisper.app bundle.")
-        }
-        let approval = try InferenceApproval.load(from: manifest)
+        let approval = try InferenceApproval.bundled(for: config.engine)
         try approval.validate(cli: config.cliPath, model: config.modelPath,
                               workingDirectory: Bundle.main.resourceURL ?? FileManager.default.temporaryDirectory)
-        guard let libs = resolveLibraries(from: approval) else {
-            throw AppFailure("Approved Parakeet libraries are missing from the manifest.")
-        }
-
-        guard let opened = whisper_parakeet_open(libs.ggml, libs.ggmlBase, libs.backendDir,
-                                                 libs.parakeet, config.modelPath) else {
-            throw AppFailure("Could not initialize the local Parakeet Metal engine.")
-        }
-        handle = opened
+        let opened = try open(config: config, approval: approval)
+        model = opened
         loadedCLIPath = config.cliPath
         loadedModelPath = config.modelPath
         return opened
+    }
+
+    private func open(config: Configuration, approval: InferenceApproval) throws -> LoadedModel {
+        switch config.engine {
+        case .cohereNano:
+            guard let handle = whisper_cohere_open(config.cliPath, config.modelPath) else {
+                throw AppFailure("Could not initialize the local Cohere engine.")
+            }
+            return .cohere(handle)
+        case .standard:
+            guard let libs = resolveLibraries(from: approval) else {
+                throw AppFailure("Approved Parakeet libraries are missing from the manifest.")
+            }
+            guard let handle = whisper_parakeet_open(libs.ggml, libs.ggmlBase, libs.backendDir,
+                                                     libs.parakeet, config.modelPath) else {
+                throw AppFailure("Could not initialize the local Parakeet Metal engine.")
+            }
+            return .parakeet(handle)
+        }
     }
 
     private func resolveLibraries(from approval: InferenceApproval)
@@ -140,17 +192,15 @@ final class ParakeetEngine {
     private func scheduleIdleUnload() {
         idleUnload?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            self?.closeHandle()
+            self?.closeModel()
         }
         idleUnload = work
         queue.asyncAfter(deadline: .now() + Self.idleInterval, execute: work)
     }
 
-    private func closeHandle() {
-        if let handle {
-            whisper_parakeet_close(handle)
-        }
-        handle = nil
+    private func closeModel() {
+        model?.close()
+        model = nil
         loadedCLIPath = nil
         loadedModelPath = nil
     }

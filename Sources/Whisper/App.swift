@@ -124,11 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let data = UserDefaults.standard.data(forKey: "configuration"),
            let saved = try? JSONDecoder().decode(Configuration.self, from: data) { config = saved }
         config.validate()
-        if let url = Bundle.main.url(forResource: "ApprovedInference", withExtension: "json"),
-           let approval = try? InferenceApproval.load(from: url), approval.approvedForLocalTesting {
-            config.cliPath = approval.cliPath
-            config.modelPath = approval.modelPath
-        }
+        config.select(InferenceEngine.approved.contains(config.engine) ? config.engine : .standard)
         if UserDefaults.standard.integer(forKey: "shortcutDefaultsVersion") < 1 {
             if config.keyCode == 49 && config.modifiers == 0xC0000 {
                 config.keyCode = Shortcut.defaultKey; config.modifiers = Shortcut.defaultModifiers
@@ -139,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(try? JSONEncoder().encode(config), forKey: "configuration")
         TargetSnapshot.prepareAccessibility()
         hud.setTheme(config.hudTheme)
-        ParakeetEngine.shared.warmUp(config: config)
+        InProcessEngine.shared.warmUp(config: config)
         buildMenu(); bindShortcut()
         hotkey.onPress = { [weak self] action in self?.start(action: action) }
         hotkey.onRelease = { [weak self] in self?.stop() }
@@ -149,9 +145,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard self.gate.phase == .idle else { return "Finish or cancel dictation before changing settings." }
             let shortcutChanged = self.config.keyCode != config.keyCode || self.config.modifiers != config.modifiers
             let themeChanged = self.config.hudTheme != config.hudTheme
+            let engineChanged = self.config.engine != config.engine
             self.config = config
             UserDefaults.standard.set(try? JSONEncoder().encode(config), forKey: "configuration")
             if shortcutChanged { self.bindShortcut() }
+            if engineChanged { InProcessEngine.shared.warmUp(config: config) }
             if themeChanged {
                 self.hud.setTheme(config.hudTheme)
                 self.updateThemeMenu()
@@ -182,7 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.hud.hide(immediately: true)
                 self?.cancel()
-                ParakeetEngine.shared.unload()
+                InProcessEngine.shared.unload()
             })
         }
         observers.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
@@ -333,8 +331,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self, self.gate.owns(job) else { return }
                 self.stop()
             }
-            ParakeetEngine.shared.warmUp(config: jobConfig)
-            if jobConfig.showHUD && jobConfig.hudTheme.showsLiveWords && ParakeetEngine.shared.canHandle(config: jobConfig) {
+            InProcessEngine.shared.warmUp(config: jobConfig)
+            if jobConfig.showHUD && jobConfig.hudTheme.showsLiveWords && InProcessEngine.shared.canHandle(config: jobConfig) {
                 stopLiveStream()
                 recorder.onConvertedBuffer = { [weak self] buffer in
                     self?.liveSamples.append(buffer)
@@ -426,7 +424,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let snapshot = liveSamples.snapshot(minTotal: 6_400, minDeltaFrom: lastPartialSampleCount) else { return }
         livePartialInFlight = true
         lastPartialSampleCount = snapshot.count
-        ParakeetEngine.shared.transcribeSamples(snapshot, config: jobConfig) { [weak self] result in
+        InProcessEngine.shared.transcribeSamples(snapshot, config: jobConfig) { [weak self] result in
             guard let self else { return }
             self.livePartialInFlight = false
             guard self.gate.owns(job), self.gate.phase == .recording else { return }
@@ -525,7 +523,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         shortcutRetryTimer?.invalidate(); shortcutRetryTimer = nil
         hud.hide(immediately: true); hotkey.uninstall()
-        ParakeetEngine.shared.unloadSync()
+        InProcessEngine.shared.unloadSync()
         if gate.id != nil && transcriber?.isRunning == true {
             quitting = true; cancel(); return .terminateLater
         }

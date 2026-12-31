@@ -5,17 +5,17 @@ import WhisperCore
 /// Explicit synthetic-audio test. Does not record a microphone or alter clipboard/focus.
 enum InferenceSmokeTest {
     static func run() {
-        defer { ParakeetEngine.shared.unloadSync() }
+        defer { InProcessEngine.shared.unloadSync() }
+        for engine in InferenceEngine.approved { run(engine) }
+    }
+
+    private static func run(_ engine: InferenceEngine) {
         var files: JobFiles?
         var directory: URL?
         let transcriber = Transcriber()
         var stage = "approval validation"
         do {
-            guard let manifest = Bundle.main.url(forResource: "ApprovedInference", withExtension: "json") else {
-                throw AppFailure("Approval manifest missing.")
-            }
-            let approval = try InferenceApproval.load(from: manifest)
-            var config = Configuration(); config.cliPath = approval.cliPath; config.modelPath = approval.modelPath
+            var config = Configuration(); config.select(engine)
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("whisper-test-\(UUID().uuidString)")
             let store = try JobFiles(root: root); files = store
             let dir = try store.create(); directory = dir
@@ -44,7 +44,7 @@ enum InferenceSmokeTest {
             guard let text = try result.get(), text.lowercased().contains("quick brown fox") else {
                 throw AppFailure("Synthetic phrase was not recognized as expected.")
             }
-            print("Local inference smoke test passed in \(String(format: "%.2f", Date().timeIntervalSince(started))) seconds.")
+            print("\(engine.rawValue) inference smoke test passed in \(String(format: "%.2f", Date().timeIntervalSince(started))) seconds.")
             print("Synthetic transcript: \(text)")
             try store.remove(dir); directory = nil
             try FileManager.default.removeItem(at: root); files = nil

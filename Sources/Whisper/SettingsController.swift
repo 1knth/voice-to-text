@@ -92,6 +92,18 @@ private final class SettingsStore: ObservableObject {
         if let problem = onSave?(validated) { error = problem; return }
         configuration = validated; error = nil
     }
+    var engine: Binding<InferenceEngine> {
+        Binding(get: { self.configuration.engine }, set: { engine in
+            var next = self.configuration; next.select(engine); self.apply(next)
+        })
+    }
+    var standardEngineName: String {
+        var standard = Configuration(); standard.select(.standard)
+        return InferenceCLI.isParakeet(standard.cliPath) ? "Parakeet" : "Whisper"
+    }
+    func resetToDefaults() {
+        var defaults = Configuration(); defaults.select(.standard); apply(defaults)
+    }
     func refreshPermissions() {
         microphoneAllowed = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         accessibilityAllowed = AXIsProcessTrusted()
@@ -170,7 +182,7 @@ private struct SettingsView: View {
         .disabled(store.isBusy)
         .alert("Reset settings?", isPresented: $confirmReset) {
             Button("Cancel", role: .cancel) {}
-            Button("Reset", role: .destructive) { store.apply(Configuration()) }
+            Button("Reset", role: .destructive) { store.resetToDefaults() }
         } message: { Text("Your shortcut and preferences will return to their defaults.") }
     }
 
@@ -253,6 +265,13 @@ private struct SettingsView: View {
     private var advanced: some View {
         Form {
             Section("Transcription") {
+                Picker("Engine", selection: store.engine) {
+                    Text(store.standardEngineName).tag(InferenceEngine.standard)
+                    if InferenceEngine.approved.contains(.cohereNano) {
+                        Text("Cohere Nano").tag(InferenceEngine.cohereNano)
+                    }
+                }
+                .help("Cohere Nano is English only and leaves out filler words such as “um”.")
                 fileRow("Engine executable", path: \.cliPath)
                 fileRow("Model", path: \.modelPath)
                 Picker("Timeout", selection: store.binding(\.transcriptionTimeout)) {
