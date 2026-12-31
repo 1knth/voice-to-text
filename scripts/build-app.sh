@@ -25,7 +25,11 @@ fi
 .build/generate-icon "$PWD/.build/Whisper.iconset"
 /usr/bin/iconutil -c icns .build/Whisper.iconset -o "$APP/Contents/Resources/Whisper.icns"
 /usr/bin/plutil -lint "$APP/Contents/Info.plist"
-/usr/bin/codesign --force --sign - "$APP"
+SIGNING_IDENTITY="-"
+if [[ "$(security find-identity -p codesigning)" == *'"Whisper Local Signing"'* ]]; then
+    SIGNING_IDENTITY="Whisper Local Signing"
+fi
+/usr/bin/codesign --force --sign "$SIGNING_IDENTITY" "$APP"
 /usr/bin/codesign --verify --strict "$APP"
-printf '\nBuilt local ad-hoc signed app: %s\n' "$APP"
+printf '\nBuilt %s (signed with: %s)\n' "$APP" "$SIGNING_IDENTITY"
 printf 'Not notarized. Existing inference artifacts are hash-pinned for approved local testing.\n'
